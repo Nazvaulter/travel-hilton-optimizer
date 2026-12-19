@@ -1,0 +1,150 @@
+import { useState } from 'react';
+import { HILTON_2026_POLICY_FLAGS } from '../constants/hilton2026';
+import type {
+  FlightsApiResponse,
+  HotelsApiResponse,
+  OptimizerResults,
+  OptimizerState,
+} from '../types/optimizer';
+
+interface DataProvenanceFooterProps {
+  state: OptimizerState;
+  results: OptimizerResults;
+  flightsData: FlightsApiResponse | null;
+  hotelsData: HotelsApiResponse | null;
+  lastRefreshedAt: string | null;
+}
+
+export function DataProvenanceFooter({
+  state,
+  results,
+  flightsData,
+  hotelsData,
+  lastRefreshedAt,
+}: DataProvenanceFooterProps) {
+  const [expanded, setExpanded] = useState(false);
+
+  const routeSourceTag =
+    state.trip.routeMeasureSource === 'live_route'
+      ? 'LIVE · OSRM'
+      : state.trip.routeMeasureSource === 'manual'
+        ? 'MANUAL OVERRIDE'
+        : 'ESTIMATED ROUTE (HAVERSINE 1.18x)';
+
+  const gasTag =
+    state.assumptions.gasPriceSource === 'eia_live'
+      ? state.assumptions.gasPriceProvenanceLabel || 'LIVE · EIA WEEKLY'
+      : state.assumptions.gasPriceSource === 'manual'
+        ? 'MANUAL OVERRIDE'
+        : state.assumptions.gasPriceProvenanceLabel || 'REGIONAL BASELINE (SET EIA KEY FOR LIVE)';
+
+  const flightsTag =
+    flightsData?.status === 'ok'
+      ? `LIVE · GOOGLE FLIGHTS (SERPAPI · ${flightsData.departureId}–${flightsData.arrivalId})`
+      : state.flyBudget.fareSource === 'live_serpapi' || state.flyStandard.fareSource === 'live_serpapi'
+        ? 'LIVE · GOOGLE FLIGHTS'
+        : 'MANUAL · ENTER LIVE FARE (SERPAPI UNCONFIGURED)';
+
+  const hotelsTag =
+    hotelsData?.status === 'ok' && hotelsData.properties.length > 0
+      ? `LIVE · GOOGLE HOTELS (SERPAPI · ${hotelsData.properties.length} PROPERTIES)`
+      : state.hilton.rateSource === 'live_serpapi'
+        ? 'LIVE · GOOGLE HOTELS'
+        : 'MANUAL · ENTER HOTEL RATE (SERPAPI UNCONFIGURED)';
+
+  const cardWaiversActive: string[] = [];
+  if (results.columns.fly_budget.checkedBagWaiverLabel) {
+    cardWaiversActive.push(`Fly Budget (${results.columns.fly_budget.checkedBagWaiverLabel})`);
+  }
+  if (results.columns.fly_standard.checkedBagWaiverLabel) {
+    cardWaiversActive.push(`Fly Standard (${results.columns.fly_standard.checkedBagWaiverLabel})`);
+  }
+
+  return (
+    <footer className="provenance-footer no-print">
+      <div className="provenance-footer-inner">
+        <div className="provenance-footer-bar">
+          <button
+            id="btn-toggle-provenance"
+            type="button"
+            className="disclosure-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded ? '- Hide Data Sources & Provenance' : '+ Data Sources & Provenance'}
+          </button>
+
+          <div className="provenance-badges-inline tabular-nums">
+            <span className="provenance-tag">{routeSourceTag}</span>
+            <span className="provenance-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="provenance-tag">{gasTag}</span>
+            <span className="provenance-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="provenance-tag">
+              {state.assumptions.useIrsStandardRate
+                ? 'IRS IR-2026-29 ($0.76/MI)'
+                : '2026 HILTON / SURPASS RULES'}
+            </span>
+          </div>
+        </div>
+
+        {expanded ? (
+          <div className="provenance-drawer paper-panel">
+            <div className="grid-2" style={{ gap: '1rem 1.75rem' }}>
+              <div>
+                <div className="provenance-item-title">Highway Distance &amp; Drive Time</div>
+                <div className="provenance-item-tag">{routeSourceTag}</div>
+                <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                  Geocoded via OpenStreetMap Nominatim and routed via OSRM (`/api/route`, 6-hour
+                  cache) with 1.18x Haversine fallback when unreachable.
+                </p>
+              </div>
+
+              <div>
+                <div className="provenance-item-title">Retail Gasoline Prices</div>
+                <div className="provenance-item-tag">{gasTag}</div>
+                <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                  Sourced via U.S. EIA Open Data API v2 (`/api/gas`, `EIA_API_KEY`, 6-hour cache)
+                  mapped to Origin &amp; Destination state PADD regions, or regional baseline.
+                </p>
+              </div>
+
+              <div>
+                <div className="provenance-item-title">Airfare &amp; Hotel Rates</div>
+                <div className="provenance-item-tag">
+                  {flightsTag} | {hotelsTag}
+                </div>
+                <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                  Queried server-side via SerpApi `google_flights` (`/api/flights`) &amp;
+                  `google_hotels` (`/api/hotels`, 6-hour cache). Unconfigured keys always display
+                  explicit `MANUAL` provenance and pre-filled deep links rather than fake live quotes.
+                </p>
+              </div>
+
+              <div>
+                <div className="provenance-item-title">Federal Mileage, Bags &amp; 2026 Hilton Rules</div>
+                <div className="provenance-item-tag">
+                  {HILTON_2026_POLICY_FLAGS.irsMileageCitation}
+                </div>
+                <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                  2026 Hilton Honors portfolio tiers (`10x` vs `5x` for Tru, Home2, Homewood Suites,
+                  Spark), Amex Surpass 12x/6x/4x/3x &amp; $50/qtr credit, and carrier bag waivers
+                  {cardWaiversActive.length > 0 ? `: ${cardWaiversActive.join(', ')}.` : '.'}
+                </p>
+              </div>
+            </div>
+
+            {lastRefreshedAt ? (
+              <div className="field-hint tabular-nums" style={{ marginTop: '0.85rem' }}>
+                Last synced: {new Date(lastRefreshedAt).toLocaleString()}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </footer>
+  );
+}

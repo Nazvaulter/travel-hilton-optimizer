@@ -1,0 +1,958 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { HILTON_2026_POLICY_FLAGS } from '../constants/hilton2026';
+import { findNearestAirports, resolveLocalPlaceFallback } from '../data/usAirports';
+import { buildAaaGasPricesUrl } from '../services/deepLinks';
+import {
+  estimateAirportGroundTransferHoursRT,
+  fetchLiveGas,
+  fetchLiveRoute,
+} from '../services/liveDataClient';
+import {
+  extractUsStateCode,
+  getBrowserCoordinates,
+  reverseGeocodeCoordinates,
+} from '../services/locationRouteService';
+import type {
+  DriveInputs,
+  FlyBudgetInputs,
+  FlyStandardInputs,
+  FuelGrade,
+  GlobalAssumptions,
+  OptimizerState,
+  TravelerCardWallet,
+  TripBasics,
+} from '../types/optimizer';
+import { formatCpp, formatUsd } from '../utils/formatters';
+import { NumericInput } from './NumericInput';
+
+interface Tab1TripSetupProps {
+  state: OptimizerState;
+  onUpdateTrip: (patch: Partial<TripBasics>) => void;
+  onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
+  onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
+  onUpdateDrive: (patch: Partial<DriveInputs>) => void;
+  onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
+  onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
+  onResetDefaults: () => void;
+  onRefreshLive: (force?: boolean) => Promise<void>;
+}
+
+const CPP_QUICK_VALUES = [
+  { label: '0.40¢', value: 0.004 },
+  { label: '0.50¢', value: 0.005 },
+  { label: '0.60¢', value: 0.006 },
+  { label: '0.70¢', value: 0.007 },
+];
+
+export function Tab1TripSetup({
+  state,
+  onUpdateTrip,
+  onUpdateWallet,
+  onUpdateAssumptions,
+  onUpdateDrive,
+  onUpdateFlyBudget,
+  onUpdateFlyStandard,
+  onResetDefaults,
+  onRefreshLive,
+}: Tab1TripSetupProps) {
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [isRouting, setIsRouting] = useState(false);
+  const [isRefreshingGas, setIsRefreshingGas] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const blurDebounceRef = useRef<number | null>(null);
+  const lastRoutedPairRef = useRef<string>('');
+
+  useEffect(() => {
+    return () => {
+      if (blurDebounceRef.current !== null) {
+        window.clearTimeout(blurDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const { trip, assumptions, wallet, drive, flyStandard } = state;
+  const fuelGrade: FuelGrade = assumptions.fuelGrade ?? 'regular';
+  const estPumpGasCost =
+    (trip.roundTripMiles / Math.max(1, assumptions.vehicleMpg)) * assumptions.gasPricePerGallon;
+
+  const originResolved = useMemo(() => {
+    if (
+      typeof trip.originLat === 'number' &&
+      typeof trip.originLng === 'number' &&
+      Number.isFinite(trip.originLat) &&
+      Number.isFinite(trip.originLng)
+    ) {
+      return {
+        lat: trip.originLat,
+        lng: trip.originLng,
+        stateCode: trip.originState ?? extractUsStateCode(trip.origin),
+      };
+    }
+    const local = resolveLocalPlaceFallback(trip.origin);
+    return local ? { lat: local.lat, lng: local.lng, stateCode: local.stateCode } : null;
+  }, [trip.originLat, trip.originLng, trip.originState, trip.origin]);
+
+  const destResolved = useMemo(() => {
+    if (
+      typeof trip.destLat === 'number' &&
+      typeof trip.destLng === 'number' &&
+      Number.isFinite(trip.destLat) &&
+      Number.isFinite(trip.destLng)
+    ) {
+      return {
+        lat: trip.destLat,
+        lng: trip.destLng,
+        stateCode: trip.destState ?? extractUsStateCode(trip.destination),
+      };
+    }
+    const local = resolveLocalPlaceFallback(trip.destination);
+    return local ? { lat: local.lat, lng: local.lng, stateCode: local.stateCode } : null;
+  }, [trip.destLat, trip.destLng, trip.destState, trip.destination]);
+
+  const originNearestAirports = useMemo(
+    () => (originResolved ? findNearestAirports(originResolved.lat, originResolved.lng, 4) : []),
+    [originResolved],
+  );
+
+  const destNearestAirports = useMemo(
+    () => (destResolved ? findNearestAirports(destResolved.lat, destResolved.lng, 4) : []),
+    [destResolved],
+  );
+
+  const activeOriginIata =
+    trip.originAirportIata &&
+    originNearestAirports.some((item) => item.airport.iata === trip.originAirportIata)
+      ? trip.originAirportIata
+      : (originNearestAirports[0]?.airport.iata ?? '');
+
+  const activeDestIata =
+    trip.destAirportIata &&
+    destNearestAirports.some((item) => item.airport.iata === trip.destAirportIata)
+      ? trip.destAirportIata
+      : (destNearestAirports[0]?.airport.iata ?? '');
+
+  const routeProvenanceText = useMemo(() => {
+    if (trip.routeMeasureSource === 'live_route') {
+      return typeof trip.oneWayDriveHours === 'number'
+        ? `LIVE · OSRM (${trip.oneWayDriveHours.toFixed(1)}h ONE-WAY)`
+        : 'LIVE · OSRM';
+    }
+    if (trip.routeMeasureSource === 'manual') {
+      return 'MANUAL OVERRIDE';
+    }
+    return typeof trip.oneWayDriveHours === 'number'
+      ? `ESTIMATED ROUTE (${trip.oneWayDriveHours.toFixed(1)}h ONE-WAY)`
+      : 'ESTIMATED ROUTE';
+  }, [trip.routeMeasureSource, trip.oneWayDriveHours]);
+
+  const gasProvenanceText = useMemo(() => {
+    if (assumptions.gasPriceSource === 'manual') return 'MANUAL OVERRIDE';
+    if (assumptions.gasPriceProvenanceLabel) return assumptions.gasPriceProvenanceLabel;
+    return 'REGIONAL BASELINE (SET EIA KEY FOR LIVE)';
+  }, [assumptions.gasPriceSource, assumptions.gasPriceProvenanceLabel]);
+
+  const refreshGasForRoute = async (params: {
+    originState: string | null;
+    destState: string | null;
+    grade: FuelGrade;
+    bypassCache?: boolean;
+    forceOverwriteManual?: boolean;
+  }) => {
+    if (assumptions.gasPriceSource === 'manual' && !params.forceOverwriteManual) {
+      return;
+    }
+    setIsRefreshingGas(true);
+    try {
+      const resolved = await fetchLiveGas({
+        originState: params.originState,
+        destState: params.destState,
+        fuelGrade: params.grade,
+        forceRefresh: params.bypassCache,
+      });
+      onUpdateAssumptions({
+        gasPricePerGallon: resolved.pricePerGallon,
+        fuelGrade: resolved.fuelGrade,
+        gasPriceSource: resolved.source,
+        gasPriceProvenanceLabel: resolved.provenanceLabel,
+      });
+    } finally {
+      setIsRefreshingGas(false);
+    }
+  };
+
+  const syncAirportTransferHours = (nextOriginIata: string, nextDestIata: string) => {
+    const estTransfer = estimateAirportGroundTransferHoursRT(
+      originResolved?.lat,
+      originResolved?.lng,
+      nextOriginIata,
+      destResolved?.lat,
+      destResolved?.lng,
+      nextDestIata,
+    );
+    onUpdateFlyBudget({ groundTransferHoursRT: estTransfer });
+    onUpdateFlyStandard({ groundTransferHoursRT: estTransfer });
+  };
+
+  const runRouteCalculation = async (overrides?: {
+    originQuery?: string;
+    destQuery?: string;
+    originCoords?: { lat: number; lng: number; stateCode?: string | null };
+    destCoords?: { lat: number; lng: number; stateCode?: string | null };
+    forceRefresh?: boolean;
+  }) => {
+    if (blurDebounceRef.current !== null) {
+      window.clearTimeout(blurDebounceRef.current);
+      blurDebounceRef.current = null;
+    }
+    const originQuery = (overrides?.originQuery ?? trip.origin).trim();
+    const destQuery = (overrides?.destQuery ?? trip.destination).trim();
+    if (!originQuery || !destQuery) return;
+
+    setIsRouting(true);
+    setStatusNote(null);
+    lastRoutedPairRef.current = `${originQuery}|${destQuery}`;
+
+    try {
+      const result = await fetchLiveRoute({
+        origin: originQuery,
+        destination: destQuery,
+        originCoords: overrides?.originCoords,
+        destCoords: overrides?.destCoords,
+        forceRefresh: overrides?.forceRefresh,
+      });
+
+      if (!result) {
+        setStatusNote('Could not match one of the route endpoints. Try "City, ST" or a ZIP code.');
+        return;
+      }
+
+      const nextOrigIata = result.originAirportIata ?? trip.originAirportIata ?? '';
+      const nextDestIata = result.destAirportIata ?? trip.destAirportIata ?? '';
+
+      onUpdateTrip({
+        tripName: `${result.origin.city || originQuery.split(',')[0]} to ${result.destination.city || destQuery.split(',')[0]}`,
+        originLat: result.origin.lat,
+        originLng: result.origin.lng,
+        originState: result.origin.stateCode ?? undefined,
+        originAirportIata: nextOrigIata || undefined,
+        destLat: result.destination.lat,
+        destLng: result.destination.lng,
+        destState: result.destination.stateCode ?? undefined,
+        destAirportIata: nextDestIata || undefined,
+        roundTripMiles: result.roundTripMiles,
+        oneWayDriveHours: result.oneWayDriveHours,
+        routeMeasureSource: result.source,
+      });
+
+      onUpdateDrive({
+        autoCalcHoursFromSpeed: false,
+        manualDrivingHoursRT: result.roundTripDriveHours,
+      });
+
+      const transferHours = estimateAirportGroundTransferHoursRT(
+        result.origin.lat,
+        result.origin.lng,
+        nextOrigIata,
+        result.destination.lat,
+        result.destination.lng,
+        nextDestIata,
+      );
+      onUpdateFlyBudget({ groundTransferHoursRT: transferHours });
+      onUpdateFlyStandard({ groundTransferHoursRT: transferHours });
+
+      if (assumptions.gasPriceSource !== 'manual') {
+        await refreshGasForRoute({
+          originState: result.origin.stateCode,
+          destState: result.destination.stateCode,
+          grade: fuelGrade,
+          bypassCache: overrides?.forceRefresh,
+        });
+      }
+    } finally {
+      setIsRouting(false);
+    }
+  };
+
+  const handleUseCurrentLocation = async () => {
+    if (blurDebounceRef.current !== null) {
+      window.clearTimeout(blurDebounceRef.current);
+      blurDebounceRef.current = null;
+    }
+    setIsLocating(true);
+    setStatusNote(null);
+    try {
+      const coords = await getBrowserCoordinates();
+      const place = await reverseGeocodeCoordinates(coords.lat, coords.lng);
+      const nearest = findNearestAirports(place.lat, place.lng, 1)[0]?.airport.iata;
+
+      onUpdateTrip({
+        origin: place.formattedName,
+        originLat: place.lat,
+        originLng: place.lng,
+        originState: place.stateCode ?? undefined,
+        originAirportIata: nearest,
+      });
+
+      if (trip.destination.trim()) {
+        await runRouteCalculation({
+          originQuery: place.formattedName,
+          destQuery: trip.destination,
+          originCoords: {
+            lat: place.lat,
+            lng: place.lng,
+            stateCode: place.stateCode,
+          },
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to determine browser location; enter Origin manually.';
+      setStatusNote(msg);
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
+  const scheduleDebouncedRouteOnBlur = () => {
+    if (blurDebounceRef.current !== null) {
+      window.clearTimeout(blurDebounceRef.current);
+    }
+    const key = `${trip.origin.trim()}|${trip.destination.trim()}`;
+    if (!trip.origin.trim() || !trip.destination.trim() || key === lastRoutedPairRef.current) {
+      return;
+    }
+    blurDebounceRef.current = window.setTimeout(() => {
+      blurDebounceRef.current = null;
+      void runRouteCalculation();
+    }, 350);
+  };
+
+  return (
+    <div className="container-narrow editorial-stack">
+      <div className="section-head">
+        <div>
+          <span className="section-eyebrow">Step 1 of 4</span>
+          <h2 className="section-title">Trip Setup, Airports &amp; Card Wallet</h2>
+          <p className="section-deck">
+            Configure your origin, destination, airport pair, 1 or 2 adult travelers, and active
+            loyalty/credit cards for real-time comparison.
+          </p>
+        </div>
+        <button
+          id="btn-reset-defaults"
+          type="button"
+          className="btn-link"
+          onClick={() => {
+            onResetDefaults();
+            setShowAdvanced(false);
+            setStatusNote(null);
+            lastRoutedPairRef.current = '';
+            void onRefreshLive(false);
+          }}
+        >
+          Reset
+        </button>
+      </div>
+
+      {/* Essential Route, Airport Pair & 1-2 Traveler Controls */}
+      <section className="sub-section">
+        <div className="sub-section-head">
+          <h3 className="sub-section-title">Route, Airports &amp; Travelers</h3>
+          <span className="sub-section-caption tabular-nums">
+            Est. round-trip fuel: {formatUsd(estPumpGasCost, 2)}
+          </span>
+        </div>
+
+        {statusNote ? <div className="editorial-note">{statusNote}</div> : null}
+
+        <div className="grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="input-trip-origin">
+              <span>Origin</span>
+              <button
+                id="btn-use-location"
+                type="button"
+                className="btn-link"
+                disabled={isLocating}
+                onClick={() => void handleUseCurrentLocation()}
+              >
+                {isLocating ? 'Locating...' : 'Use Current Location'}
+              </button>
+            </label>
+            <input
+              id="input-trip-origin"
+              type="text"
+              className="input-control"
+              placeholder="City, ST or ZIP"
+              value={trip.origin}
+              onChange={(e) =>
+                onUpdateTrip({
+                  origin: e.target.value,
+                  originLat: undefined,
+                  originLng: undefined,
+                  originState: undefined,
+                })
+              }
+              onBlur={scheduleDebouncedRouteOnBlur}
+            />
+            <div className="airport-select-wrap">
+              <label className="airport-select-label" htmlFor="select-origin-airport">
+                Origin Airport (3 Nearest)
+              </label>
+              <select
+                id="select-origin-airport"
+                className="select-control airport-select tabular-nums"
+                value={activeOriginIata}
+                disabled={originNearestAirports.length === 0}
+                onChange={(e) => {
+                  const nextIata = e.target.value;
+                  onUpdateTrip({ originAirportIata: nextIata });
+                  syncAirportTransferHours(nextIata, activeDestIata);
+                }}
+              >
+                {originNearestAirports.length === 0 ? (
+                  <option value="">Enter a U.S. city or ZIP to match airports</option>
+                ) : (
+                  originNearestAirports.map((match) => (
+                    <option key={match.airport.iata} value={match.airport.iata}>
+                      {match.airport.iata} — {match.airport.name} ({match.drivingMiles} mi)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-trip-destination">
+              <span>Destination</span>
+              <button
+                id="btn-calculate-route"
+                type="button"
+                className="btn-link"
+                disabled={isRouting}
+                onClick={() => void runRouteCalculation({ forceRefresh: true })}
+              >
+                {isRouting ? 'Routing...' : 'Calculate Route'}
+              </button>
+            </label>
+            <input
+              id="input-trip-destination"
+              type="text"
+              className="input-control"
+              placeholder="City, ST or ZIP"
+              value={trip.destination}
+              onChange={(e) =>
+                onUpdateTrip({
+                  destination: e.target.value,
+                  destLat: undefined,
+                  destLng: undefined,
+                  destState: undefined,
+                })
+              }
+              onBlur={scheduleDebouncedRouteOnBlur}
+            />
+            <div className="airport-select-wrap">
+              <label className="airport-select-label" htmlFor="select-dest-airport">
+                Destination Airport (3 Nearest)
+              </label>
+              <select
+                id="select-dest-airport"
+                className="select-control airport-select tabular-nums"
+                value={activeDestIata}
+                disabled={destNearestAirports.length === 0}
+                onChange={(e) => {
+                  const nextIata = e.target.value;
+                  onUpdateTrip({ destAirportIata: nextIata });
+                  syncAirportTransferHours(activeOriginIata, nextIata);
+                }}
+              >
+                {destNearestAirports.length === 0 ? (
+                  <option value="">Enter a U.S. city or ZIP to match airports</option>
+                ) : (
+                  destNearestAirports.map((match) => (
+                    <option key={match.airport.iata} value={match.airport.iata}>
+                      {match.airport.iata} — {match.airport.name} ({match.drivingMiles} mi)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">
+              <span>Adult Travelers</span>
+              <span className="field-hint">Strict 1–2 adult pricing &amp; F&amp;B credits</span>
+            </span>
+            <div className="segmented" role="group" aria-label="Travelers">
+              <button
+                id="btn-travelers-1"
+                type="button"
+                className={`seg-btn ${trip.travelers === 1 ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ travelers: 1 })}
+              >
+                1 Traveler
+              </button>
+              <button
+                id="btn-travelers-2"
+                type="button"
+                className={`seg-btn ${trip.travelers === 2 ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ travelers: 2 })}
+              >
+                2 Travelers
+              </button>
+            </div>
+          </div>
+
+          <div className="grid-2" style={{ gap: '0.85rem' }}>
+            <div className="field">
+              <label className="field-label" htmlFor="input-trip-start">
+                Departure
+              </label>
+              <input
+                id="input-trip-start"
+                type="date"
+                className="input-control tabular-nums"
+                value={trip.startDate}
+                onChange={(e) => onUpdateTrip({ startDate: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="input-trip-end">
+                Return
+              </label>
+              <input
+                id="input-trip-end"
+                type="date"
+                className="input-control tabular-nums"
+                value={trip.endDate}
+                onChange={(e) => onUpdateTrip({ endDate: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-trip-miles">
+              <span>Round-Trip Driving Distance</span>
+              <span id="route-provenance-tag" className="provenance-tag tabular-nums">
+                {routeProvenanceText}
+              </span>
+            </label>
+            <NumericInput
+              id="input-trip-miles"
+              value={trip.roundTripMiles}
+              min={0}
+              suffix="mi"
+              onChange={(val) => {
+                onUpdateTrip({
+                  roundTripMiles: val,
+                  routeMeasureSource: 'manual',
+                  oneWayDriveHours: undefined,
+                });
+                onUpdateDrive({ autoCalcHoursFromSpeed: true });
+              }}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-trip-nights">
+              Hotel Nights
+              <span className="field-hint">
+                {trip.quartersSpanned === 2 ? 'Spans 2 calendar quarters' : 'Single calendar quarter'}
+              </span>
+            </label>
+            <NumericInput
+              id="input-trip-nights"
+              value={trip.nights}
+              min={1}
+              max={60}
+              decimals={0}
+              onChange={(val) => onUpdateTrip({ nights: Math.max(1, Math.round(val)) })}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-gas-price">
+              <span>Fuel Price</span>
+              <span className="field-actions">
+                <span id="gas-provenance-tag" className="provenance-tag">
+                  {gasProvenanceText}
+                </span>
+                <button
+                  id="btn-refresh-gas"
+                  type="button"
+                  className="btn-link"
+                  style={{ fontSize: '0.8125rem' }}
+                  disabled={isRefreshingGas}
+                  onClick={() =>
+                    void refreshGasForRoute({
+                      originState:
+                        originResolved?.stateCode ?? extractUsStateCode(trip.origin),
+                      destState:
+                        destResolved?.stateCode ?? extractUsStateCode(trip.destination),
+                      grade: fuelGrade,
+                      bypassCache: true,
+                      forceOverwriteManual: true,
+                    })
+                  }
+                >
+                  {isRefreshingGas ? 'Updating...' : 'Refresh'}
+                </button>
+              </span>
+            </label>
+            <NumericInput
+              id="input-gas-price"
+              value={assumptions.gasPricePerGallon}
+              min={0}
+              decimals={2}
+              prefix="$"
+              suffix="/gal"
+              onChange={(val) =>
+                onUpdateAssumptions({
+                  gasPricePerGallon: val,
+                  gasPriceSource: 'manual',
+                  gasPriceProvenanceLabel: 'MANUAL OVERRIDE',
+                })
+              }
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <a
+                id="link-aaa-gas-setup"
+                className="external-rate-link"
+                style={{ fontSize: '0.8125rem' }}
+                href={buildAaaGasPricesUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                AAA State Averages -&gt;
+              </a>
+              <select
+                id="select-fuel-grade-inline"
+                aria-label="Fuel grade"
+                className="select-control"
+                style={{ width: 'auto', padding: '0.22rem 0.5rem', fontSize: '0.8125rem' }}
+                value={fuelGrade}
+                onChange={(e) => {
+                  const nextGrade = e.target.value as FuelGrade;
+                  onUpdateAssumptions({ fuelGrade: nextGrade });
+                  void refreshGasForRoute({
+                    originState:
+                      originResolved?.stateCode ?? extractUsStateCode(trip.origin),
+                    destState:
+                      destResolved?.stateCode ?? extractUsStateCode(trip.destination),
+                    grade: nextGrade,
+                    forceOverwriteManual: true,
+                  });
+                }}
+              >
+                <option value="regular">Regular (1.00x)</option>
+                <option value="midgrade">Midgrade (1.12x)</option>
+                <option value="premium">Premium (1.22x)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-vehicle-mpg">
+              Vehicle Fuel Economy
+            </label>
+            <NumericInput
+              id="input-vehicle-mpg"
+              value={assumptions.vehicleMpg}
+              min={1}
+              suffix="MPG"
+              onChange={(val) => onUpdateAssumptions({ vehicleMpg: Math.max(1, val) })}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Traveler Loyalty & Card Wallet */}
+      <section className="sub-section">
+        <div className="sub-section-head">
+          <h3 className="sub-section-title">Traveler Loyalty &amp; Card Wallet</h3>
+          <span className="sub-section-caption">
+            Automatically applies 2026 Hilton multipliers and airline 1st checked bag waivers
+          </span>
+        </div>
+
+        <div className="grid-2 card-wallet-grid">
+          <label className="wallet-item" htmlFor="wallet-hilton-diamond">
+            <input
+              id="wallet-hilton-diamond"
+              type="checkbox"
+              checked={wallet.hiltonHonorsDiamond}
+              onChange={(e) => onUpdateWallet({ hiltonHonorsDiamond: e.target.checked })}
+            />
+            <span className="wallet-item-text">
+              <strong>Hilton Honors Diamond</strong>
+              <span>100% bonus points, 5th Night Free, MyWay F&amp;B credit</span>
+            </span>
+          </label>
+
+          <label className="wallet-item" htmlFor="wallet-amex-surpass">
+            <input
+              id="wallet-amex-surpass"
+              type="checkbox"
+              checked={wallet.amexHiltonSurpass}
+              onChange={(e) => onUpdateWallet({ amexHiltonSurpass: e.target.checked })}
+            />
+            <span className="wallet-item-text">
+              <strong>Amex Hilton Honors Surpass</strong>
+              <span>12x Hilton, 6x gas/dining, $50/qtr credit, National Executive</span>
+            </span>
+          </label>
+
+          <label className="wallet-item" htmlFor="wallet-aa-card">
+            <input
+              id="wallet-aa-card"
+              type="checkbox"
+              checked={wallet.americanAirlinesCard}
+              onChange={(e) => onUpdateWallet({ americanAirlinesCard: e.target.checked })}
+            />
+            <span className="wallet-item-text">
+              <strong>American Airlines Credit Card</strong>
+              <span>$0 first checked bag for traveler + companion on AA flights</span>
+            </span>
+          </label>
+
+          <label className="wallet-item" htmlFor="wallet-united-card">
+            <input
+              id="wallet-united-card"
+              type="checkbox"
+              checked={wallet.unitedAirlinesCard}
+              onChange={(e) => onUpdateWallet({ unitedAirlinesCard: e.target.checked })}
+            />
+            <span className="wallet-item-text">
+              <strong>United Airlines Credit Card</strong>
+              <span>$0 first checked bag for traveler + companion on United flights</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      {/* Single Collapsible Advanced Assumptions */}
+      <section className="sub-section" style={{ gap: '0' }}>
+        <div className="disclosure-bar">
+          <button
+            id="btn-toggle-tab1-advanced"
+            type="button"
+            className="disclosure-btn"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((prev) => !prev)}
+          >
+            {showAdvanced ? '- Hide Assumptions' : '+ Advanced Assumptions'}
+          </button>
+          <span className="disclosure-summary tabular-nums">
+            CPP: {formatCpp(assumptions.pointValuationUsd)} | Mileage:{' '}
+            {assumptions.useIrsStandardRate
+              ? `IRS $${assumptions.irsPerMileRate.toFixed(2)}/mi`
+              : assumptions.includeWearAndTear
+                ? `Fuel + $${assumptions.perMileMaintenanceRate.toFixed(2)}/mi`
+                : 'Fuel only'}{' '}
+            | Rest: {drive.autoRestStops ? `${drive.restStopMinutesPer3Hours}m / 3h` : `${drive.restStopHoursRT}h`}
+          </span>
+        </div>
+
+        {showAdvanced ? (
+          <div className="paper-panel editorial-stack" style={{ gap: '1.5rem' }}>
+            {/* Mileage & Wear-and-Tear Rules */}
+            <div>
+              <div className="toggle-row">
+                <div className="toggle-label-group">
+                  <span className="toggle-title">
+                    Use Official 2026 IRS Standard Mileage Rate ($0.76/mi)
+                  </span>
+                  <span className="toggle-desc">
+                    {HILTON_2026_POLICY_FLAGS.irsMileageCitation} — replaces separate fuel &amp;
+                    wear-and-tear to prevent double-counting
+                  </span>
+                </div>
+                <button
+                  id="toggle-irs-rate"
+                  type="button"
+                  role="switch"
+                  aria-checked={assumptions.useIrsStandardRate}
+                  className={`switch-btn ${assumptions.useIrsStandardRate ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateAssumptions({ useIrsStandardRate: !assumptions.useIrsStandardRate })
+                  }
+                >
+                  <span className="switch-thumb" />
+                </button>
+              </div>
+
+              {assumptions.useIrsStandardRate ? (
+                <div className="editorial-note" style={{ marginTop: '0.75rem' }}>
+                  <strong>IRS IR-2026-29 Active:</strong> Separate pump fuel cash and per-mile
+                  wear-and-tear are set to $0 to prevent double-counting. Estimated gas pump spend
+                  still earns 6x Surpass gas points if paid on card.
+                </div>
+              ) : null}
+
+              <div className="grid-2" style={{ marginTop: '0.85rem' }}>
+                <div className="field">
+                  <label className="field-label" htmlFor="input-maintenance-rate">
+                    Wear &amp; Tear Rate
+                    <button
+                      id="toggle-wear-tear"
+                      type="button"
+                      className="btn-link"
+                      disabled={assumptions.useIrsStandardRate}
+                      onClick={() =>
+                        onUpdateAssumptions({
+                          includeWearAndTear: !assumptions.includeWearAndTear,
+                        })
+                      }
+                    >
+                      {assumptions.includeWearAndTear ? 'Included' : 'Excluded'}
+                    </button>
+                  </label>
+                  <NumericInput
+                    id="input-maintenance-rate"
+                    value={assumptions.perMileMaintenanceRate}
+                    min={0}
+                    decimals={2}
+                    prefix="$"
+                    suffix="/mi"
+                    disabled={assumptions.useIrsStandardRate || !assumptions.includeWearAndTear}
+                    onChange={(val) => onUpdateAssumptions({ perMileMaintenanceRate: val })}
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field-label" htmlFor="input-irs-rate">
+                    IRS Per-Mile Rate
+                  </label>
+                  <NumericInput
+                    id="input-irs-rate"
+                    value={assumptions.irsPerMileRate}
+                    min={0}
+                    decimals={2}
+                    prefix="$"
+                    suffix="/mi"
+                    disabled={!assumptions.useIrsStandardRate}
+                    onChange={(val) => onUpdateAssumptions({ irsPerMileRate: val })}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Rest-stop buffer & Airport buffer + Point Valuation */}
+            <div className="grid-2">
+              <div className="field">
+                <label className="field-label" htmlFor="input-rest-minutes">
+                  <span>Drive Rest Buffer (min per 3 hrs)</span>
+                  <button
+                    id="toggle-auto-rest"
+                    type="button"
+                    className="btn-link"
+                    onClick={() => onUpdateDrive({ autoRestStops: !drive.autoRestStops })}
+                  >
+                    {drive.autoRestStops ? 'Auto' : 'Manual'}
+                  </button>
+                </label>
+                <NumericInput
+                  id="input-rest-minutes"
+                  value={drive.restStopMinutesPer3Hours}
+                  min={0}
+                  max={90}
+                  decimals={0}
+                  suffix="min/3h"
+                  disabled={!drive.autoRestStops}
+                  onChange={(val) => onUpdateDrive({ restStopMinutesPer3Hours: val })}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="input-shared-airport-buffer">
+                  Airport Curb/TSA Buffer (RT total)
+                  <span className="field-hint">Applies to both Fly columns</span>
+                </label>
+                <NumericInput
+                  id="input-shared-airport-buffer"
+                  value={flyStandard.airportBufferHoursRT}
+                  min={0}
+                  decimals={1}
+                  suffix="hrs"
+                  onChange={(val) => {
+                    onUpdateFlyBudget({ airportBufferHoursRT: val });
+                    onUpdateFlyStandard({ airportBufferHoursRT: val });
+                  }}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="input-cpp-valuation">
+                  Hilton Point Valuation
+                  <span className="field-hint">{formatCpp(assumptions.pointValuationUsd)}</span>
+                </label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div style={{ flex: '1 1 130px' }}>
+                    <NumericInput
+                      id="input-cpp-valuation"
+                      value={assumptions.pointValuationUsd}
+                      min={0}
+                      max={0.05}
+                      decimals={4}
+                      prefix="$"
+                      suffix="/pt"
+                      onChange={(val) => onUpdateAssumptions({ pointValuationUsd: val })}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+                    {CPP_QUICK_VALUES.map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className={`btn btn-sm ${
+                          Math.abs(assumptions.pointValuationUsd - item.value) < 0.0001
+                            ? 'btn-primary'
+                            : ''
+                        }`}
+                        onClick={() => onUpdateAssumptions({ pointValuationUsd: item.value })}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="field">
+                <span className="field-label">
+                  Calendar Quarter(s) Spanned
+                  <span className="field-hint">Surpass $50/quarter credit window</span>
+                </span>
+                <div className="segmented">
+                  <button
+                    id="btn-quarters-1"
+                    type="button"
+                    className={`seg-btn ${trip.quartersSpanned === 1 ? 'active' : ''}`}
+                    onClick={() => onUpdateTrip({ quartersSpanned: 1 })}
+                  >
+                    1 Quarter ($50)
+                  </button>
+                  <button
+                    id="btn-quarters-2"
+                    type="button"
+                    className={`seg-btn ${trip.quartersSpanned === 2 ? 'active' : ''}`}
+                    onClick={() => onUpdateTrip({ quartersSpanned: 2 })}
+                  >
+                    2 Quarters ($100)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

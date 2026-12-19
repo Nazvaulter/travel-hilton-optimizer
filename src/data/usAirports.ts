@@ -1,0 +1,364 @@
+export interface UsAirport {
+  iata: string;
+  name: string;
+  city: string;
+  state: string;
+  lat: number;
+  lng: number;
+}
+
+export interface NearestAirportMatch {
+  airport: UsAirport;
+  straightLineMiles: number;
+  drivingMiles: number;
+}
+
+export const US_STATE_NAMES_TO_CODES: Record<string, string> = {
+  ALABAMA: 'AL',
+  ALASKA: 'AK',
+  ARIZONA: 'AZ',
+  ARKANSAS: 'AR',
+  CALIFORNIA: 'CA',
+  COLORADO: 'CO',
+  CONNECTICUT: 'CT',
+  DELAWARE: 'DE',
+  'DISTRICT OF COLUMBIA': 'DC',
+  FLORIDA: 'FL',
+  GEORGIA: 'GA',
+  HAWAII: 'HI',
+  IDAHO: 'ID',
+  ILLINOIS: 'IL',
+  INDIANA: 'IN',
+  IOWA: 'IA',
+  KANSAS: 'KS',
+  KENTUCKY: 'KY',
+  LOUISIANA: 'LA',
+  MAINE: 'ME',
+  MARYLAND: 'MD',
+  MASSACHUSETTS: 'MA',
+  MICHIGAN: 'MI',
+  MINNESOTA: 'MN',
+  MISSISSIPPI: 'MS',
+  MISSOURI: 'MO',
+  MONTANA: 'MT',
+  NEBRASKA: 'NE',
+  NEVADA: 'NV',
+  'NEW HAMPSHIRE': 'NH',
+  'NEW JERSEY': 'NJ',
+  'NEW MEXICO': 'NM',
+  'NEW YORK': 'NY',
+  'NORTH CAROLINA': 'NC',
+  'NORTH DAKOTA': 'ND',
+  OHIO: 'OH',
+  OKLAHOMA: 'OK',
+  OREGON: 'OR',
+  PENNSYLVANIA: 'PA',
+  'RHODE ISLAND': 'RI',
+  'SOUTH CAROLINA': 'SC',
+  'SOUTH DAKOTA': 'SD',
+  TENNESSEE: 'TN',
+  TEXAS: 'TX',
+  UTAH: 'UT',
+  VERMONT: 'VT',
+  VIRGINIA: 'VA',
+  WASHINGTON: 'WA',
+  'WEST VIRGINIA': 'WV',
+  WISCONSIN: 'WI',
+  WYOMING: 'WY',
+};
+
+export const VALID_US_STATE_CODES = new Set<string>(Object.values(US_STATE_NAMES_TO_CODES));
+
+export const US_AIRPORTS: UsAirport[] = [
+  // Northeast & Mid-Atlantic
+  { iata: 'PHL', name: 'Philadelphia Intl', city: 'Philadelphia', state: 'PA', lat: 39.8744, lng: -75.2424 },
+  { iata: 'ABE', name: 'Lehigh Valley Intl', city: 'Allentown', state: 'PA', lat: 40.6521, lng: -75.4408 },
+  { iata: 'MDT', name: 'Harrisburg Intl', city: 'Harrisburg', state: 'PA', lat: 40.1935, lng: -76.7634 },
+  { iata: 'PIT', name: 'Pittsburgh Intl', city: 'Pittsburgh', state: 'PA', lat: 40.4915, lng: -80.2329 },
+  { iata: 'EWR', name: 'Newark Liberty Intl', city: 'Newark', state: 'NJ', lat: 40.6895, lng: -74.1745 },
+  { iata: 'TTN', name: 'Trenton-Mercer', city: 'Trenton', state: 'NJ', lat: 40.2767, lng: -74.8135 },
+  { iata: 'ACY', name: 'Atlantic City Intl', city: 'Atlantic City', state: 'NJ', lat: 39.4576, lng: -74.5772 },
+  { iata: 'JFK', name: 'John F. Kennedy Intl', city: 'New York', state: 'NY', lat: 40.6413, lng: -73.7781 },
+  { iata: 'LGA', name: 'LaGuardia', city: 'New York', state: 'NY', lat: 40.7769, lng: -73.874 },
+  { iata: 'HPN', name: 'Westchester County', city: 'White Plains', state: 'NY', lat: 41.067, lng: -73.7076 },
+  { iata: 'ISP', name: 'Long Island MacArthur', city: 'Islip', state: 'NY', lat: 40.7952, lng: -73.1002 },
+  { iata: 'ALB', name: 'Albany Intl', city: 'Albany', state: 'NY', lat: 42.7483, lng: -73.8017 },
+  { iata: 'SYR', name: 'Syracuse Hancock Intl', city: 'Syracuse', state: 'NY', lat: 43.1112, lng: -76.1063 },
+  { iata: 'ROC', name: 'Frederick Douglass Greater Rochester', city: 'Rochester', state: 'NY', lat: 43.1189, lng: -77.6724 },
+  { iata: 'BUF', name: 'Buffalo Niagara Intl', city: 'Buffalo', state: 'NY', lat: 42.9405, lng: -78.7322 },
+  { iata: 'BOS', name: 'Boston Logan Intl', city: 'Boston', state: 'MA', lat: 42.3656, lng: -71.0096 },
+  { iata: 'PVD', name: 'Rhode Island T.F. Green Intl', city: 'Providence', state: 'RI', lat: 41.724, lng: -71.4282 },
+  { iata: 'BDL', name: 'Bradley Intl', city: 'Hartford', state: 'CT', lat: 41.9389, lng: -72.6832 },
+  { iata: 'MHT', name: 'Manchester-Boston Regional', city: 'Manchester', state: 'NH', lat: 42.9326, lng: -71.4357 },
+  { iata: 'PWM', name: 'Portland Intl Jetport', city: 'Portland', state: 'ME', lat: 43.6462, lng: -70.3093 },
+  { iata: 'BTV', name: 'Patrick Leahy Burlington Intl', city: 'Burlington', state: 'VT', lat: 44.4719, lng: -73.1533 },
+  { iata: 'BWI', name: 'Baltimore/Washington Intl', city: 'Baltimore', state: 'MD', lat: 39.1774, lng: -76.6684 },
+  { iata: 'DCA', name: 'Ronald Reagan Washington National', city: 'Washington', state: 'DC', lat: 38.8512, lng: -77.0402 },
+  { iata: 'IAD', name: 'Washington Dulles Intl', city: 'Dulles', state: 'VA', lat: 38.9531, lng: -77.4565 },
+  { iata: 'RIC', name: 'Richmond Intl', city: 'Richmond', state: 'VA', lat: 37.5052, lng: -77.3197 },
+  { iata: 'ORF', name: 'Norfolk Intl', city: 'Norfolk', state: 'VA', lat: 36.8946, lng: -76.2012 },
+  { iata: 'CRW', name: 'West Virginia Intl Yeager', city: 'Charleston', state: 'WV', lat: 38.3731, lng: -81.5932 },
+
+  // Southeast & Carolinas
+  { iata: 'CLT', name: 'Charlotte Douglas Intl', city: 'Charlotte', state: 'NC', lat: 35.214, lng: -80.9431 },
+  { iata: 'RDU', name: 'Raleigh-Durham Intl', city: 'Raleigh', state: 'NC', lat: 35.8801, lng: -78.788 },
+  { iata: 'GSO', name: 'Piedmont Triad Intl', city: 'Greensboro', state: 'NC', lat: 36.0978, lng: -79.9373 },
+  { iata: 'AVL', name: 'Asheville Regional', city: 'Asheville', state: 'NC', lat: 35.4362, lng: -82.5418 },
+  { iata: 'ILM', name: 'Wilmington Intl', city: 'Wilmington', state: 'NC', lat: 34.2706, lng: -77.9026 },
+  { iata: 'CHS', name: 'Charleston Intl', city: 'Charleston', state: 'SC', lat: 32.8986, lng: -80.0405 },
+  { iata: 'HHH', name: 'Hilton Head Island', city: 'Hilton Head Island', state: 'SC', lat: 32.2244, lng: -80.6975 },
+  { iata: 'MYR', name: 'Myrtle Beach Intl', city: 'Myrtle Beach', state: 'SC', lat: 33.6797, lng: -78.9283 },
+  { iata: 'GSP', name: 'Greenville-Spartanburg Intl', city: 'Greenville', state: 'SC', lat: 34.8957, lng: -82.2189 },
+  { iata: 'CAE', name: 'Columbia Metropolitan', city: 'Columbia', state: 'SC', lat: 33.9388, lng: -81.1195 },
+  { iata: 'SAV', name: 'Savannah/Hilton Head Intl', city: 'Savannah', state: 'GA', lat: 32.1276, lng: -81.2021 },
+  { iata: 'ATL', name: 'Hartsfield-Jackson Atlanta Intl', city: 'Atlanta', state: 'GA', lat: 33.6407, lng: -84.4277 },
+  { iata: 'AGS', name: 'Augusta Regional', city: 'Augusta', state: 'GA', lat: 33.3699, lng: -81.9645 },
+  { iata: 'JAX', name: 'Jacksonville Intl', city: 'Jacksonville', state: 'FL', lat: 30.4941, lng: -81.6879 },
+  { iata: 'MCO', name: 'Orlando Intl', city: 'Orlando', state: 'FL', lat: 28.4312, lng: -81.3081 },
+  { iata: 'SFB', name: 'Orlando Sanford Intl', city: 'Sanford', state: 'FL', lat: 28.7776, lng: -81.2375 },
+  { iata: 'TPA', name: 'Tampa Intl', city: 'Tampa', state: 'FL', lat: 27.9755, lng: -82.5332 },
+  { iata: 'PIE', name: 'St. Pete-Clearwater Intl', city: 'Clearwater', state: 'FL', lat: 27.9102, lng: -82.6874 },
+  { iata: 'SRQ', name: 'Sarasota Bradenton Intl', city: 'Sarasota', state: 'FL', lat: 27.3954, lng: -82.5544 },
+  { iata: 'RSW', name: 'Southwest Florida Intl', city: 'Fort Myers', state: 'FL', lat: 26.5362, lng: -81.7552 },
+  { iata: 'PGD', name: 'Punta Gorda', city: 'Punta Gorda', state: 'FL', lat: 26.9202, lng: -81.9905 },
+  { iata: 'PBI', name: 'Palm Beach Intl', city: 'West Palm Beach', state: 'FL', lat: 26.6832, lng: -80.0956 },
+  { iata: 'FLL', name: 'Fort Lauderdale-Hollywood Intl', city: 'Fort Lauderdale', state: 'FL', lat: 26.0742, lng: -80.1506 },
+  { iata: 'MIA', name: 'Miami Intl', city: 'Miami', state: 'FL', lat: 25.7959, lng: -80.287 },
+  { iata: 'ECP', name: 'Northwest Florida Beaches Intl', city: 'Panama City', state: 'FL', lat: 30.3582, lng: -85.7954 },
+  { iata: 'VPS', name: 'Destin-Fort Walton Beach', city: 'Valparaiso', state: 'FL', lat: 30.4832, lng: -86.5254 },
+  { iata: 'PNS', name: 'Pensacola Intl', city: 'Pensacola', state: 'FL', lat: 30.4734, lng: -87.1866 },
+  { iata: 'BHM', name: 'Birmingham-Shuttlesworth Intl', city: 'Birmingham', state: 'AL', lat: 33.5629, lng: -86.7535 },
+  { iata: 'JAN', name: 'Jackson-Medgar Wiley Evers Intl', city: 'Jackson', state: 'MS', lat: 32.3112, lng: -90.0759 },
+  { iata: 'BNA', name: 'Nashville Intl', city: 'Nashville', state: 'TN', lat: 36.1263, lng: -86.6774 },
+  { iata: 'MEM', name: 'Memphis Intl', city: 'Memphis', state: 'TN', lat: 35.0424, lng: -89.9767 },
+  { iata: 'TYS', name: 'McGhee Tyson', city: 'Knoxville', state: 'TN', lat: 35.811, lng: -83.994 },
+  { iata: 'CHA', name: 'Chattanooga Metropolitan', city: 'Chattanooga', state: 'TN', lat: 35.0353, lng: -85.2038 },
+  { iata: 'SDF', name: 'Louisville Muhammad Ali Intl', city: 'Louisville', state: 'KY', lat: 38.1744, lng: -85.736 },
+  { iata: 'CVG', name: 'Cincinnati/Northern Kentucky Intl', city: 'Cincinnati', state: 'KY', lat: 39.0488, lng: -84.6678 },
+
+  // Midwest
+  { iata: 'CMH', name: 'John Glenn Columbus Intl', city: 'Columbus', state: 'OH', lat: 39.998, lng: -82.8919 },
+  { iata: 'CLE', name: 'Cleveland Hopkins Intl', city: 'Cleveland', state: 'OH', lat: 41.4117, lng: -81.8498 },
+  { iata: 'DTW', name: 'Detroit Metropolitan Wayne County', city: 'Detroit', state: 'MI', lat: 42.2162, lng: -83.3554 },
+  { iata: 'GRR', name: 'Gerald R. Ford Intl', city: 'Grand Rapids', state: 'MI', lat: 42.8808, lng: -85.5228 },
+  { iata: 'IND', name: 'Indianapolis Intl', city: 'Indianapolis', state: 'IN', lat: 39.7173, lng: -86.2944 },
+  { iata: 'ORD', name: "Chicago O'Hare Intl", city: 'Chicago', state: 'IL', lat: 41.9742, lng: -87.9073 },
+  { iata: 'MDW', name: 'Chicago Midway Intl', city: 'Chicago', state: 'IL', lat: 41.7868, lng: -87.7522 },
+  { iata: 'MKE', name: 'Milwaukee Mitchell Intl', city: 'Milwaukee', state: 'WI', lat: 42.9472, lng: -87.8966 },
+  { iata: 'MSN', name: 'Dane County Regional', city: 'Madison', state: 'WI', lat: 43.1399, lng: -89.3375 },
+  { iata: 'MSP', name: 'Minneapolis-Saint Paul Intl', city: 'Minneapolis', state: 'MN', lat: 44.8848, lng: -93.2223 },
+  { iata: 'DSM', name: 'Des Moines Intl', city: 'Des Moines', state: 'IA', lat: 41.534, lng: -93.6631 },
+  { iata: 'OMA', name: 'Eppley Airfield', city: 'Omaha', state: 'NE', lat: 41.3032, lng: -95.8941 },
+  { iata: 'MCI', name: 'Kansas City Intl', city: 'Kansas City', state: 'MO', lat: 39.2976, lng: -94.7139 },
+  { iata: 'STL', name: 'St. Louis Lambert Intl', city: 'St. Louis', state: 'MO', lat: 38.7487, lng: -90.37 },
+  { iata: 'FAR', name: 'Hector Intl', city: 'Fargo', state: 'ND', lat: 46.9207, lng: -96.8158 },
+  { iata: 'FSD', name: 'Sioux Falls Regional', city: 'Sioux Falls', state: 'SD', lat: 43.582, lng: -96.7419 },
+  { iata: 'ICT', name: 'Wichita Dwight D. Eisenhower Natl', city: 'Wichita', state: 'KS', lat: 37.6499, lng: -97.4331 },
+
+  // South Central
+  { iata: 'MSY', name: 'Louis Armstrong New Orleans Intl', city: 'New Orleans', state: 'LA', lat: 29.9934, lng: -90.258 },
+  { iata: 'LIT', name: 'Bill and Hillary Clinton Natl', city: 'Little Rock', state: 'AR', lat: 34.7294, lng: -92.2243 },
+  { iata: 'XNA', name: 'Northwest Arkansas Natl', city: 'Fayetteville', state: 'AR', lat: 36.2819, lng: -94.3068 },
+  { iata: 'OKC', name: 'Will Rogers World', city: 'Oklahoma City', state: 'OK', lat: 35.3931, lng: -97.6007 },
+  { iata: 'TUL', name: 'Tulsa Intl', city: 'Tulsa', state: 'OK', lat: 36.1984, lng: -95.8881 },
+  { iata: 'DFW', name: 'Dallas Fort Worth Intl', city: 'Dallas', state: 'TX', lat: 32.8998, lng: -97.0403 },
+  { iata: 'DAL', name: 'Dallas Love Field', city: 'Dallas', state: 'TX', lat: 32.8471, lng: -96.8518 },
+  { iata: 'IAH', name: 'George Bush Intercontinental', city: 'Houston', state: 'TX', lat: 29.9902, lng: -95.3368 },
+  { iata: 'HOU', name: 'William P. Hobby', city: 'Houston', state: 'TX', lat: 29.6454, lng: -95.2789 },
+  { iata: 'AUS', name: 'Austin-Bergstrom Intl', city: 'Austin', state: 'TX', lat: 30.1975, lng: -97.6664 },
+  { iata: 'SAT', name: 'San Antonio Intl', city: 'San Antonio', state: 'TX', lat: 29.5337, lng: -98.4698 },
+  { iata: 'ELP', name: 'El Paso Intl', city: 'El Paso', state: 'TX', lat: 31.8072, lng: -106.3776 },
+
+  // Mountain & West
+  { iata: 'ABQ', name: 'Albuquerque Intl Sunport', city: 'Albuquerque', state: 'NM', lat: 35.0402, lng: -106.609 },
+  { iata: 'DEN', name: 'Denver Intl', city: 'Denver', state: 'CO', lat: 39.8561, lng: -104.6737 },
+  { iata: 'COS', name: 'Colorado Springs', city: 'Colorado Springs', state: 'CO', lat: 38.8058, lng: -104.7008 },
+  { iata: 'SLC', name: 'Salt Lake City Intl', city: 'Salt Lake City', state: 'UT', lat: 40.7899, lng: -111.9791 },
+  { iata: 'BOI', name: 'Boise', city: 'Boise', state: 'ID', lat: 43.5644, lng: -116.2228 },
+  { iata: 'BZN', name: 'Bozeman Yellowstone Intl', city: 'Bozeman', state: 'MT', lat: 45.7772, lng: -111.153 },
+  { iata: 'JAC', name: 'Jackson Hole', city: 'Jackson', state: 'WY', lat: 43.6073, lng: -110.7377 },
+  { iata: 'PHX', name: 'Phoenix Sky Harbor Intl', city: 'Phoenix', state: 'AZ', lat: 33.4373, lng: -112.0078 },
+  { iata: 'AZA', name: 'Phoenix-Mesa Gateway', city: 'Mesa', state: 'AZ', lat: 33.3078, lng: -111.6555 },
+  { iata: 'TUS', name: 'Tucson Intl', city: 'Tucson', state: 'AZ', lat: 32.1161, lng: -110.941 },
+  { iata: 'LAS', name: 'Harry Reid Intl', city: 'Las Vegas', state: 'NV', lat: 36.084, lng: -115.1537 },
+  { iata: 'RNO', name: 'Reno-Tahoe Intl', city: 'Reno', state: 'NV', lat: 39.4991, lng: -119.7681 },
+  { iata: 'LAX', name: 'Los Angeles Intl', city: 'Los Angeles', state: 'CA', lat: 33.9416, lng: -118.4085 },
+  { iata: 'BUR', name: 'Hollywood Burbank', city: 'Burbank', state: 'CA', lat: 34.2007, lng: -118.3587 },
+  { iata: 'SNA', name: 'John Wayne Orange County', city: 'Santa Ana', state: 'CA', lat: 33.6762, lng: -117.8675 },
+  { iata: 'ONT', name: 'Ontario Intl', city: 'Ontario', state: 'CA', lat: 34.056, lng: -117.6012 },
+  { iata: 'LGB', name: 'Long Beach', city: 'Long Beach', state: 'CA', lat: 33.8177, lng: -118.1516 },
+  { iata: 'SAN', name: 'San Diego Intl', city: 'San Diego', state: 'CA', lat: 32.7338, lng: -117.1933 },
+  { iata: 'PSP', name: 'Palm Springs Intl', city: 'Palm Springs', state: 'CA', lat: 33.8303, lng: -116.507 },
+  { iata: 'SFO', name: 'San Francisco Intl', city: 'San Francisco', state: 'CA', lat: 37.6213, lng: -122.379 },
+  { iata: 'OAK', name: 'Oakland Intl', city: 'Oakland', state: 'CA', lat: 37.7126, lng: -122.2197 },
+  { iata: 'SJC', name: 'San Jose Mineta Intl', city: 'San Jose', state: 'CA', lat: 37.3639, lng: -121.9289 },
+  { iata: 'SMF', name: 'Sacramento Intl', city: 'Sacramento', state: 'CA', lat: 38.6951, lng: -121.5908 },
+  { iata: 'PDX', name: 'Portland Intl', city: 'Portland', state: 'OR', lat: 45.5898, lng: -122.5951 },
+  { iata: 'SEA', name: 'Seattle-Tacoma Intl', city: 'Seattle', state: 'WA', lat: 47.4502, lng: -122.3088 },
+  { iata: 'GEG', name: 'Spokane Intl', city: 'Spokane', state: 'WA', lat: 47.6199, lng: -117.5338 },
+  { iata: 'ANC', name: 'Ted Stevens Anchorage Intl', city: 'Anchorage', state: 'AK', lat: 61.1743, lng: -149.9985 },
+  { iata: 'HNL', name: 'Daniel K. Inouye Intl', city: 'Honolulu', state: 'HI', lat: 21.3245, lng: -157.9251 },
+  { iata: 'OGG', name: 'Kahului', city: 'Kahului', state: 'HI', lat: 20.8986, lng: -156.4305 },
+];
+
+const EARTH_RADIUS_MILES = 3958.8;
+const ROAD_CIRCUITY_FACTOR = 1.18;
+
+export function haversineMiles(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return EARTH_RADIUS_MILES * c;
+}
+
+export function findNearestAirports(
+  lat: number,
+  lng: number,
+  limit = 3,
+): NearestAirportMatch[] {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+  return US_AIRPORTS.map((airport) => {
+    const straightLineMiles = haversineMiles(lat, lng, airport.lat, airport.lng);
+    return {
+      airport,
+      straightLineMiles,
+      drivingMiles: Math.max(1, Math.round(straightLineMiles * ROAD_CIRCUITY_FACTOR)),
+    };
+  })
+    .sort((a, b) => a.straightLineMiles - b.straightLineMiles)
+    .slice(0, Math.max(1, limit));
+}
+
+export function getAirportByIata(iata?: string): UsAirport | undefined {
+  if (!iata) return undefined;
+  const norm = iata.trim().toUpperCase();
+  return US_AIRPORTS.find((a) => a.iata === norm);
+}
+
+export function extractUsStateCodeFromText(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  // Exact 3-letter IATA code match
+  if (/^[A-Z]{3}$/.test(upper)) {
+    const byIata = getAirportByIata(upper);
+    if (byIata) return byIata.state;
+  }
+
+  // Match ", ST" or " ST" or " ST 12345" at end or comma-separated
+  const stateTokenMatch = upper.match(/(?:,\s*|\s+)([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*$/);
+  if (stateTokenMatch && VALID_US_STATE_CODES.has(stateTokenMatch[1])) {
+    return stateTokenMatch[1];
+  }
+
+  // Match full state names anywhere in comma segments or suffix
+  const segments = upper.split(',').map((s) => s.trim());
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i].replace(/\d{5}(?:-\d{4})?/, '').trim();
+    if (US_STATE_NAMES_TO_CODES[seg]) {
+      return US_STATE_NAMES_TO_CODES[seg];
+    }
+    if (VALID_US_STATE_CODES.has(seg)) {
+      return seg;
+    }
+  }
+
+  return null;
+}
+
+const LOCAL_US_PLACES: Record<string, { city: string; stateCode: string; lat: number; lng: number }> = {
+  'bluffton, sc': { city: 'Bluffton', stateCode: 'SC', lat: 32.2371, lng: -80.8604 },
+  'hilton head, sc': { city: 'Hilton Head Island', stateCode: 'SC', lat: 32.2163, lng: -80.7526 },
+  'hilton head island, sc': { city: 'Hilton Head Island', stateCode: 'SC', lat: 32.2163, lng: -80.7526 },
+  'beaufort, sc': { city: 'Beaufort', stateCode: 'SC', lat: 32.4316, lng: -80.6698 },
+  'allentown, pa': { city: 'Allentown', stateCode: 'PA', lat: 40.6023, lng: -75.4714 },
+  'bethlehem, pa': { city: 'Bethlehem', stateCode: 'PA', lat: 40.6259, lng: -75.3705 },
+  'easton, pa': { city: 'Easton', stateCode: 'PA', lat: 40.6884, lng: -75.2207 },
+  'savannah, ga': { city: 'Savannah', stateCode: 'GA', lat: 32.0809, lng: -81.0912 },
+  'philadelphia, pa': { city: 'Philadelphia', stateCode: 'PA', lat: 39.9526, lng: -75.1652 },
+  'atlanta, ga': { city: 'Atlanta', stateCode: 'GA', lat: 33.749, lng: -84.388 },
+  'charleston, sc': { city: 'Charleston', stateCode: 'SC', lat: 32.7765, lng: -79.9311 },
+};
+
+export function resolveLocalPlaceFallback(
+  query: string,
+): { city: string; stateCode: string; lat: number; lng: number } | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+
+  const normalizedKey = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  if (LOCAL_US_PLACES[normalizedKey]) {
+    return LOCAL_US_PLACES[normalizedKey];
+  }
+
+  const upper = trimmed.toUpperCase();
+  const exactAirport = getAirportByIata(upper);
+  if (exactAirport) {
+    return {
+      city: exactAirport.city,
+      stateCode: exactAirport.state,
+      lat: exactAirport.lat,
+      lng: exactAirport.lng,
+    };
+  }
+
+  const parsedState = extractUsStateCodeFromText(trimmed);
+  const cityPart = trimmed.split(',')[0].trim().toLowerCase();
+
+  if (parsedState) {
+    const knownByCityState = LOCAL_US_PLACES[`${cityPart}, ${parsedState.toLowerCase()}`];
+    if (knownByCityState) {
+      return knownByCityState;
+    }
+  }
+
+  // Exact city + state match in US_AIRPORTS
+  if (parsedState) {
+    const cityStateMatch = US_AIRPORTS.find(
+      (a) => a.state === parsedState && a.city.toLowerCase() === cityPart,
+    );
+    if (cityStateMatch) {
+      return {
+        city: cityStateMatch.city,
+        stateCode: cityStateMatch.state,
+        lat: cityStateMatch.lat,
+        lng: cityStateMatch.lng,
+      };
+    }
+  }
+
+  // City name match in US_AIRPORTS (prefer state match if present)
+  const cityMatch = US_AIRPORTS.find(
+    (a) =>
+      a.city.toLowerCase() === cityPart ||
+      (cityPart.length >= 4 && a.city.toLowerCase().includes(cityPart)),
+  );
+  if (cityMatch) {
+    return {
+      city: cityMatch.city,
+      stateCode: parsedState ?? cityMatch.state,
+      lat: cityMatch.lat,
+      lng: cityMatch.lng,
+    };
+  }
+
+  // State-only fallback: use primary airport in that state
+  if (parsedState) {
+    const stateMatch = US_AIRPORTS.find((a) => a.state === parsedState);
+    if (stateMatch) {
+      return {
+        city: stateMatch.city,
+        stateCode: stateMatch.state,
+        lat: stateMatch.lat,
+        lng: stateMatch.lng,
+      };
+    }
+  }
+
+  return null;
+}

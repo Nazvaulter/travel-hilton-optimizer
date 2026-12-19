@@ -1,0 +1,488 @@
+export type ThemeMode = 'light' | 'dark';
+
+export type TabId = 'setup' | 'compare' | 'hilton' | 'summary';
+
+export type HiltonTierId =
+  | 'member'
+  | 'silver'
+  | 'gold'
+  | 'diamond'
+  | 'diamond_reserve';
+
+export type TravelModeId = 'drive' | 'fly_budget' | 'fly_standard';
+
+export type BookingMode = 'cash' | 'points';
+
+export type AirportAccessMode = 'parking' | 'rideshare';
+
+export type DestGroundMode = 'rideshare' | 'rental';
+
+export type FuelGrade = 'regular' | 'midgrade' | 'premium';
+
+export type RouteMeasureSource = 'live_route' | 'estimated' | 'manual';
+
+export type GasPriceSource = 'eia_live' | 'regional_estimate' | 'manual';
+
+export type FareSource = 'live_serpapi' | 'manual';
+
+export type RateSource = 'live_serpapi' | 'manual';
+
+export type PriceInsightLevel = 'low' | 'typical' | 'high';
+
+export type CarrierId =
+  | 'allegiant'
+  | 'frontier'
+  | 'spirit'
+  | 'breeze'
+  | 'avelo'
+  | 'sun_country'
+  | 'american'
+  | 'united'
+  | 'delta'
+  | 'southwest'
+  | 'alaska'
+  | 'jetblue';
+
+export interface TravelerCardWallet {
+  hiltonHonorsDiamond: boolean;
+  amexHiltonSurpass: boolean;
+  americanAirlinesCard: boolean;
+  unitedAirlinesCard: boolean;
+}
+
+export interface TripBasics {
+  tripName: string;
+  origin: string;
+  destination: string;
+  roundTripMiles: number;
+  nights: number;
+  travelers: 1 | 2;
+  startDate: string;
+  endDate: string;
+  quartersSpanned: 1 | 2;
+  originLat?: number;
+  originLng?: number;
+  originState?: string;
+  originAirportIata?: string;
+  destLat?: number;
+  destLng?: number;
+  destState?: string;
+  destAirportIata?: string;
+  routeMeasureSource?: RouteMeasureSource;
+  oneWayDriveHours?: number;
+}
+
+export interface GlobalAssumptions {
+  gasPricePerGallon: number;
+  vehicleMpg: number;
+  includeWearAndTear: boolean;
+  perMileMaintenanceRate: number;
+  useIrsStandardRate: boolean;
+  irsPerMileRate: number;
+  pointValuationUsd: number;
+  includeTimeValue: boolean;
+  valueOfTimePerHour: number;
+  fuelGrade?: FuelGrade;
+  gasPriceSource?: GasPriceSource;
+  gasPriceProvenanceLabel?: string;
+}
+
+export interface DriveInputs {
+  tollsUsd: number;
+  includeEnRouteStop: boolean;
+  enRouteHotelUsd: number;
+  enRouteMealsUsd: number;
+  dailyDestinationParkingUsd: number;
+  autoCalcHoursFromSpeed: boolean;
+  avgSpeedMph: number;
+  manualDrivingHoursRT: number;
+  autoRestStops: boolean;
+  restStopMinutesPer3Hours: number;
+  restStopHoursRT: number;
+}
+
+export interface FlyBudgetInputs {
+  carrierId: CarrierId;
+  carrierLabel?: string;
+  flightNumbersLabel?: string;
+  stopsLabel?: string;
+  fareSource: FareSource;
+  priceInsightLevel?: PriceInsightLevel | null;
+  selectedItineraryId?: string | null;
+  useCarrierDefaultBags: boolean;
+  roundTripFarePerPerson: number;
+  includeCarryOn: boolean;
+  includeCheckedBags: boolean;
+  includeSeatSelection: boolean;
+  roundTripCarryOnFeePerPerson: number;
+  roundTripCheckedBagFeePerPerson: number;
+  roundTripSeatFeePerPerson: number;
+  homeAccessMode: AirportAccessMode;
+  airportParkingDays: number;
+  airportDailyParkingRate: number;
+  homeAirportRideshareRT: number;
+  destGroundMode: DestGroundMode;
+  destRideshareTotal: number;
+  dailyRentalRate: number;
+  useNationalExecutive: boolean;
+  rentalTaxesFees: number;
+  rentalFuelUsd: number;
+  destHotelDailyParking: number;
+  airportBufferHoursRT: number;
+  flightHoursRT: number;
+  layoverHoursRT: number;
+  groundTransferHoursRT: number;
+}
+
+export interface FlyStandardInputs {
+  carrierId: CarrierId;
+  carrierLabel?: string;
+  flightNumbersLabel?: string;
+  stopsLabel?: string;
+  fareSource: FareSource;
+  priceInsightLevel?: PriceInsightLevel | null;
+  selectedItineraryId?: string | null;
+  useCarrierDefaultBags: boolean;
+  roundTripFarePerPerson: number;
+  includeCheckedBags: boolean;
+  roundTripCheckedBagFeePerPerson: number;
+  preferredSeatUpgradePerPerson: number;
+  homeAccessMode: AirportAccessMode;
+  airportParkingDays: number;
+  airportDailyParkingRate: number;
+  homeAirportRideshareRT: number;
+  destGroundMode: DestGroundMode;
+  destRideshareTotal: number;
+  dailyRentalRate: number;
+  useNationalExecutive: boolean;
+  rentalTaxesFees: number;
+  rentalFuelUsd: number;
+  destHotelDailyParking: number;
+  airportBufferHoursRT: number;
+  flightHoursRT: number;
+  connectionHoursRT: number;
+  groundTransferHoursRT: number;
+}
+
+export interface HiltonStayInputs {
+  brandId: string;
+  selectedPropertyName?: string;
+  rateSource?: RateSource;
+  selectedTier: HiltonTierId;
+  hasSurpassCard: boolean;
+  payWithSurpassCard: boolean;
+  bookingMode: BookingMode;
+  nightlyCashRate: number;
+  taxRatePct: number;
+  includeResortFee: boolean;
+  dailyResortFee: number;
+  pointsPerNight: number;
+  awardIncidentalsUsd: number;
+  unusedQuarterlyCreditsCount: 0 | 1 | 2;
+  fnbEnabled: boolean;
+  isOutsideUsBreakfast: boolean;
+  dailyFnbValuePerPerson: number;
+  amortizeAnnualFee: boolean;
+  tripsPerYearForFee: number;
+}
+
+export interface YtdStatusInputs {
+  ytdNights: number;
+  ytdStays: number;
+  ytdEligibleHiltonSpend: number;
+  ytdSurpassSpend: number;
+}
+
+export interface OptimizerState {
+  version: 2;
+  chosenMode: TravelModeId | null;
+  wallet: TravelerCardWallet;
+  trip: TripBasics;
+  assumptions: GlobalAssumptions;
+  drive: DriveInputs;
+  flyBudget: FlyBudgetInputs;
+  flyStandard: FlyStandardInputs;
+  hilton: HiltonStayInputs;
+  ytd: YtdStatusInputs;
+}
+
+export interface LiveFlightItinerary {
+  id: string;
+  bucket: 'budget' | 'standard';
+  carrierId: CarrierId;
+  airlineName: string;
+  flightNumbers: string[];
+  stops: number;
+  stopsLabel: string;
+  oneWayDurationMinutes: number;
+  roundTripDurationHours: number;
+  roundTripAirHours: number;
+  roundTripLayoverHours: number;
+  totalPartyFareUsd: number;
+  farePerPersonUsd: number;
+  isUlcc: boolean;
+  isBasicEconomy: boolean;
+  extensions: string[];
+  priceLevel?: PriceInsightLevel | null;
+}
+
+export interface FlightsApiResponse {
+  configured: boolean;
+  status: 'ok' | 'unconfigured' | 'error';
+  message?: string;
+  cached?: boolean;
+  fetchedAt: string;
+  departureId: string;
+  arrivalId: string;
+  outboundDate: string;
+  returnDate: string;
+  adults: 1 | 2;
+  priceInsights: {
+    lowestPriceTotalUsd?: number;
+    priceLevel?: PriceInsightLevel | null;
+    typicalPriceRangeTotalUsd?: [number, number] | null;
+  } | null;
+  budgetItineraries: LiveFlightItinerary[];
+  standardItineraries: LiveFlightItinerary[];
+}
+
+export interface LiveHotelProperty {
+  id: string;
+  name: string;
+  brandId: string;
+  brandName: string;
+  basePointsPerDollar: 10 | 5;
+  nightlyRateUsd: number;
+  totalStayUsd?: number | null;
+  overallRating?: number | null;
+  reviews?: number | null;
+  link?: string;
+}
+
+export interface HotelsApiResponse {
+  configured: boolean;
+  status: 'ok' | 'unconfigured' | 'error';
+  message?: string;
+  cached?: boolean;
+  fetchedAt: string;
+  destination: string;
+  checkInDate: string;
+  checkOutDate: string;
+  adults: 1 | 2;
+  properties: LiveHotelProperty[];
+}
+
+export interface GasApiResponse {
+  configured: boolean;
+  source: 'eia_live' | 'regional_estimate';
+  cached?: boolean;
+  fetchedAt: string;
+  pricePerGallon: number;
+  regularPricePerGallon: number;
+  fuelGrade: FuelGrade;
+  originState: string | null;
+  destState: string | null;
+  period?: string;
+  periodLabel?: string;
+  provenanceLabel: string;
+}
+
+export interface RouteApiResponse {
+  source: 'live_route' | 'estimated';
+  cached?: boolean;
+  fetchedAt: string;
+  origin: {
+    query: string;
+    formattedName: string;
+    city: string;
+    stateCode: string | null;
+    lat: number;
+    lng: number;
+  };
+  destination: {
+    query: string;
+    formattedName: string;
+    city: string;
+    stateCode: string | null;
+    lat: number;
+    lng: number;
+  };
+  oneWayMiles: number;
+  roundTripMiles: number;
+  oneWayDriveHours: number;
+  roundTripDriveHours: number;
+  originAirportIata?: string;
+  destAirportIata?: string;
+}
+
+export interface HiltonBrandRule {
+  id: string;
+  name: string;
+  basePointsPerDollar: 10 | 5;
+  defaultUsFnbCreditPerPerson: number;
+  complimentaryBreakfastAllGuests: boolean;
+  categoryLabel: string;
+  ruleNote: string;
+}
+
+export interface HiltonTierRule {
+  id: HiltonTierId;
+  name: string;
+  shortName: string;
+  nightsRequired: number;
+  staysRequired: number;
+  eligibleSpendRequired: number;
+  requiresBothActivityAndSpend: boolean;
+  noCreditCardShortcut: boolean;
+  eliteBonusRate: number;
+  highlights: string[];
+}
+
+export interface MultiplierBreakdown {
+  basePerDollar: number;
+  eliteBonusPerDollar: number;
+  surpassPerDollar: number;
+  totalPerDollar: number;
+}
+
+export interface HotelStayValuation {
+  mode: BookingMode;
+  nights: number;
+  roomSubtotalUsd: number;
+  taxesUsd: number;
+  resortFeesUsd: number;
+  grossHotelCashUsd: number;
+  availableSurpassCreditUsd: number;
+  surpassCreditAppliedUsd: number;
+  hotelCashAfterCreditUsd: number;
+  amortizedCardFeeUsd: number;
+  eligibleBaseSpendUsd: number;
+  basePointsEarned: number;
+  eliteBonusPointsEarned: number;
+  surpassCardPointsEarned: number;
+  totalHotelPointsEarned: number;
+  hotelPointsEarnedValueUsd: number;
+  freeNightsApplied: number;
+  paidPointNights: number;
+  totalPointsRedeemed: number;
+  pointsRedeemedValueUsd: number;
+  fnbEligibleGuests: number;
+  fnbCreditValueUsd: number;
+  netEffectiveHotelCostUsd: number;
+}
+
+export interface HotelEvaluationSummary {
+  brand: HiltonBrandRule;
+  selectedTier: HiltonTierRule;
+  effectiveTier: HiltonTierRule;
+  tierUpgradedReason: string | null;
+  multipliers: MultiplierBreakdown;
+  cashStay: HotelStayValuation;
+  pointsStay: HotelStayValuation;
+  activeStay: HotelStayValuation;
+  headlineCppUsd: number;
+  trueNetCppUsd: number;
+  recommendedBookingMode: BookingMode;
+  cashVsPointsNetDeltaUsd: number;
+  resortFeeSavingsOnPointsUsd: number;
+  fifthNightFreePointSavings: number;
+}
+
+export interface ColumnBreakdownLine {
+  key: string;
+  label: string;
+  amountUsd: number;
+  pointsEarned: number;
+  surpassMultiplierLabel?: string;
+  note?: string;
+}
+
+export interface TravelModeResult {
+  mode: TravelModeId;
+  label: string;
+  subtitle: string;
+  carrierSummaryLabel: string;
+  fareProvenanceLabel: string;
+  checkedBagWaiverLabel: string | null;
+  carryOnWaiverLabel: string | null;
+  lines: ColumnBreakdownLine[];
+  baseTransportUsd: number;
+  ancillaryFeesUsd: number;
+  groundAndParkingUsd: number;
+  transportSubtotalUsd: number;
+  transportPointsEarned: number;
+  transportPointsValueUsd: number;
+  hotelGrossCashUsd: number;
+  hotelCashAfterCreditUsd: number;
+  surpassCreditAppliedUsd: number;
+  fnbCashOffsetAppliedUsd: number;
+  amortizedCardFeeUsd: number;
+  fnbCreditValueUsd: number;
+  grossCashOutOfPocketUsd: number;
+  postCreditCashOutOfPocketUsd: number;
+  totalPointsEarned: number;
+  totalPointsEarnedValueUsd: number;
+  pointsRedeemedValueUsd: number;
+  netEffectiveCostUsd: number;
+  totalTravelHours: number;
+  hoursSavedVsDrive: number;
+  costPerHourSavedVsDrive: number | null;
+  totalCardSpendUsd: number;
+  nationalExecutiveSavingsUsd: number;
+}
+
+export interface TierStatusCheck {
+  tier: HiltonTierRule;
+  qualifiedBeforeTrip: boolean;
+  qualifiedAfterTrip: boolean;
+  nightsProgressPct: number;
+  staysProgressPct: number;
+  spendProgressPct: number;
+  overallProgressPct: number;
+  remainingText: string;
+}
+
+export interface TierAndMilestoneSummary {
+  beforeNights: number;
+  afterNights: number;
+  beforeStays: number;
+  afterStays: number;
+  beforeEligibleSpend: number;
+  afterEligibleSpend: number;
+  beforeSurpassSpend: number;
+  afterSurpassSpend: number;
+  rolloverNightsTo2027: 0;
+  highestEarnedTierBefore: HiltonTierRule;
+  highestEarnedTierAfter: HiltonTierRule;
+  tierChecks: TierStatusCheck[];
+  fnrMilestone: {
+    targetUsd: number;
+    beforePct: number;
+    afterPct: number;
+    unlockedBefore: boolean;
+    unlockedAfter: boolean;
+    remainingAfterUsd: number;
+  };
+  diamondSpendMilestone: {
+    targetUsd: number;
+    beforePct: number;
+    afterPct: number;
+    unlockedBefore: boolean;
+    unlockedAfter: boolean;
+    remainingAfterUsd: number;
+  };
+}
+
+export interface BreakEvenAnalysis {
+  flyBudgetMaxRoundTripFarePerPerson: number | null;
+  flyStandardMaxRoundTripFarePerPerson: number | null;
+  pointsBreakEvenCppUsd: number | null;
+}
+
+export interface OptimizerResults {
+  hotel: HotelEvaluationSummary;
+  columns: Record<TravelModeId, TravelModeResult>;
+  columnOrder: TravelModeResult[];
+  tiersAndMilestones: TierAndMilestoneSummary;
+  breakEven: BreakEvenAnalysis;
+}

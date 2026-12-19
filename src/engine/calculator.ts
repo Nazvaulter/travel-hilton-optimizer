@@ -1,0 +1,1270 @@
+import {
+  AMEX_SURPASS_2026,
+  HILTON_2026_POLICY_FLAGS,
+  HILTON_2026_TIER_ORDER,
+  HILTON_2026_TIERS,
+  getHiltonBrandById,
+} from '../constants/hilton2026';
+import { resolveCarrierBagAndSeatFees } from '../data/airlineFees';
+import type {
+  AirportAccessMode,
+  BookingMode,
+  BreakEvenAnalysis,
+  ColumnBreakdownLine,
+  DestGroundMode,
+  HiltonTierId,
+  HiltonTierRule,
+  HotelEvaluationSummary,
+  HotelStayValuation,
+  MultiplierBreakdown,
+  OptimizerResults,
+  OptimizerState,
+  TierAndMilestoneSummary,
+  TierStatusCheck,
+  TravelModeId,
+  TravelModeResult,
+} from '../types/optimizer';
+
+function clampNonNegative(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+export function enforceTravelerCount(rawTravelers: number): 1 | 2 {
+  if (!Number.isFinite(rawTravelers) || rawTravelers < 1.5) return 1;
+  return 2;
+}
+
+export function getEffectiveHiltonTier(
+  selectedTier: HiltonTierId,
+  hasSurpassCard: boolean,
+  ytdSurpassSpendUsd: number,
+): { effectiveTier: HiltonTierRule; reason: string | null } {
+  const selectedRank = HILTON_2026_TIER_ORDER.indexOf(selectedTier);
+  let effectiveRank = selectedRank >= 0 ? selectedRank : 0;
+  let reason: string | null = null;
+
+  if (hasSurpassCard) {
+    const goldRank = HILTON_2026_TIER_ORDER.indexOf('gold');
+    const diamondRank = HILTON_2026_TIER_ORDER.indexOf('diamond');
+
+    if (
+      ytdSurpassSpendUsd >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
+      effectiveRank < diamondRank
+    ) {
+      effectiveRank = diamondRank;
+      reason = 'Upgraded to Diamond via $40,000+ Amex Surpass annual spend';
+    } else if (effectiveRank < goldRank) {
+      effectiveRank = goldRank;
+      reason = 'Complimentary Gold status via Amex Hilton Honors Surpass';
+    }
+  }
+
+  const effectiveId = HILTON_2026_TIER_ORDER[effectiveRank];
+  return {
+    effectiveTier: HILTON_2026_TIERS[effectiveId],
+    reason,
+  };
+}
+
+export function getHiltonPerDollarMultipliers(
+  brandId: string,
+  effectiveTierId: HiltonTierId,
+  useSurpassForHotel: boolean,
+): MultiplierBreakdown {
+  const brand = getHiltonBrandById(brandId);
+  const tier = HILTON_2026_TIERS[effectiveTierId];
+
+  const basePerDollar = brand.basePointsPerDollar;
+  const eliteBonusPerDollar = Number((basePerDollar * tier.eliteBonusRate).toFixed(2));
+  const surpassPerDollar = useSurpassForHotel ? AMEX_SURPASS_2026.multipliers.hiltonDirect : 0;
+  const totalPerDollar = Number(
+    (basePerDollar + eliteBonusPerDollar + surpassPerDollar).toFixed(2),
+  );
+
+  return {
+    basePerDollar,
+    eliteBonusPerDollar,
+    surpassPerDollar,
+    totalPerDollar,
+  };
+}
+
+function isTierFnbEligible(tierId: HiltonTierId): boolean {
+  return tierId === 'gold' || tierId === 'diamond' || tierId === 'diamond_reserve';
+}
+
+function isTierFifthNightFreeEligible(tierId: HiltonTierId): boolean {
+  const minRank = HILTON_2026_TIER_ORDER.indexOf(HILTON_2026_POLICY_FLAGS.fifthNightFreeMinTier);
+  const tierRank = HILTON_2026_TIER_ORDER.indexOf(tierId);
+  return tierRank >= minRank;
+}
+
+export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvaluationSummary {
+  const { trip, assumptions, hilton, ytd, wallet } = state;
+  const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const travelers = enforceTravelerCount(trip.travelers);
+  const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
+  const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
+
+  const brand = getHiltonBrandById(hilton.brandId);
+  const selectedTier = HILTON_2026_TIERS[hilton.selectedTier];
+  const { effectiveTier, reason: tierUpgradedReason } = getEffectiveHiltonTier(
+    hilton.selectedTier,
+    hasSurpassCard,
+    clampNonNegative(ytd.ytdSurpassSpend),
+  );
+
+  const useSurpassForHotel = hasSurpassCard && hilton.payWithSurpassCard;
+  const multipliers = getHiltonPerDollarMultipliers(
+    brand.id,
+    effectiveTier.id,
+    useSurpassForHotel,
+  );
+
+  const unusedQuarters = Math.max(0, Math.min(2, Math.round(hilton.unusedQuarterlyCreditsCount)));
+  const availableSurpassCreditUsd = useSurpassForHotel
+    ? unusedQuarters * AMEX_SURPASS_2026.quarterlyHiltonCreditUsd
+    : 0;
+
+  const amortizedCardFeeUsd =
+    hasSurpassCard && hilton.amortizeAnnualFee
+      ? AMEX_SURPASS_2026.annualFeeUsd / Math.max(1, clampNonNegative(hilton.tripsPerYearForFee))
+      : 0;
+
+  const fnbEligibleGuests = isTierFnbEligible(effectiveTier.id)
+    ? Math.min(travelers, HILTON_2026_POLICY_FLAGS.myWayMaxGuestsPerRoom)
+    : 0;
+  const fnbCreditValueUsd = hilton.fnbEnabled
+    ? fnbEligibleGuests * clampNonNegative(hilton.dailyFnbValuePerPerson) * nights
+    : 0;
+
+  // 1) CASH STAY EVALUATION
+  const nightlyCashRate = clampNonNegative(hilton.nightlyCashRate);
+  const taxRatePct = clampNonNegative(hilton.taxRatePct);
+  const dailyResortFee = hilton.includeResortFee ? clampNonNegative(hilton.dailyResortFee) : 0;
+
+  const cashRoomSubtotal = nights * nightlyCashRate;
+  const cashResortFees = nights * dailyResortFee;
+  const cashTaxes = cashRoomSubtotal * (taxRatePct / 100);
+  const cashGrossUsd = cashRoomSubtotal + cashResortFees + cashTaxes;
+
+  const cashSurpassCreditApplied = Math.min(cashGrossUsd, availableSurpassCreditUsd);
+  const cashAfterCreditUsd = Math.max(0, cashGrossUsd - cashSurpassCreditApplied);
+
+  const cashEligibleBaseSpendUsd = cashRoomSubtotal + cashResortFees;
+  const cashBasePoints = Math.round(cashEligibleBaseSpendUsd * multipliers.basePerDollar);
+  const cashElitePoints = Math.round(cashEligibleBaseSpendUsd * multipliers.eliteBonusPerDollar);
+  const cashCardPoints = useSurpassForHotel
+    ? Math.round(cashGrossUsd * multipliers.surpassPerDollar)
+    : 0;
+  const cashTotalPoints = cashBasePoints + cashElitePoints + cashCardPoints;
+  const cashPointsValueUsd = cashTotalPoints * pointValuationUsd;
+
+  const cashNetEffectiveUsd =
+    cashGrossUsd +
+    amortizedCardFeeUsd -
+    cashSurpassCreditApplied -
+    fnbCreditValueUsd -
+    cashPointsValueUsd;
+
+  const cashStay: HotelStayValuation = {
+    mode: 'cash',
+    nights,
+    roomSubtotalUsd: cashRoomSubtotal,
+    taxesUsd: cashTaxes,
+    resortFeesUsd: cashResortFees,
+    grossHotelCashUsd: cashGrossUsd,
+    availableSurpassCreditUsd,
+    surpassCreditAppliedUsd: cashSurpassCreditApplied,
+    hotelCashAfterCreditUsd: cashAfterCreditUsd,
+    amortizedCardFeeUsd,
+    eligibleBaseSpendUsd: cashEligibleBaseSpendUsd,
+    basePointsEarned: cashBasePoints,
+    eliteBonusPointsEarned: cashElitePoints,
+    surpassCardPointsEarned: cashCardPoints,
+    totalHotelPointsEarned: cashTotalPoints,
+    hotelPointsEarnedValueUsd: cashPointsValueUsd,
+    freeNightsApplied: 0,
+    paidPointNights: 0,
+    totalPointsRedeemed: 0,
+    pointsRedeemedValueUsd: 0,
+    fnbEligibleGuests,
+    fnbCreditValueUsd,
+    netEffectiveHotelCostUsd: cashNetEffectiveUsd,
+  };
+
+  // 2) ALL-POINTS STAY EVALUATION (2026 rules: 5th Night Free for Silver+, $0 resort fees)
+  const pointsPerNight = clampNonNegative(hilton.pointsPerNight);
+  const freeNightsApplied = isTierFifthNightFreeEligible(effectiveTier.id)
+    ? Math.floor(nights / HILTON_2026_POLICY_FLAGS.fifthNightFreeBlockSize)
+    : 0;
+  const paidPointNights = Math.max(0, nights - freeNightsApplied);
+  const totalPointsRedeemed = paidPointNights * pointsPerNight;
+  const pointsRedeemedValueUsd = totalPointsRedeemed * pointValuationUsd;
+
+  const awardGrossUsd = clampNonNegative(hilton.awardIncidentalsUsd);
+  const awardSurpassCreditApplied = Math.min(awardGrossUsd, availableSurpassCreditUsd);
+  const awardAfterCreditUsd = Math.max(0, awardGrossUsd - awardSurpassCreditApplied);
+  const awardCardPoints = useSurpassForHotel
+    ? Math.round(awardGrossUsd * multipliers.surpassPerDollar)
+    : 0;
+  const awardPointsEarnedValueUsd = awardCardPoints * pointValuationUsd;
+
+  const awardNetEffectiveUsd =
+    awardGrossUsd +
+    amortizedCardFeeUsd -
+    awardSurpassCreditApplied +
+    pointsRedeemedValueUsd -
+    fnbCreditValueUsd -
+    awardPointsEarnedValueUsd;
+
+  const pointsStay: HotelStayValuation = {
+    mode: 'points',
+    nights,
+    roomSubtotalUsd: 0,
+    taxesUsd: 0,
+    resortFeesUsd: HILTON_2026_POLICY_FLAGS.awardStayResortFeeUsd,
+    grossHotelCashUsd: awardGrossUsd,
+    availableSurpassCreditUsd,
+    surpassCreditAppliedUsd: awardSurpassCreditApplied,
+    hotelCashAfterCreditUsd: awardAfterCreditUsd,
+    amortizedCardFeeUsd,
+    eligibleBaseSpendUsd: 0,
+    basePointsEarned: 0,
+    eliteBonusPointsEarned: 0,
+    surpassCardPointsEarned: awardCardPoints,
+    totalHotelPointsEarned: awardCardPoints,
+    hotelPointsEarnedValueUsd: awardPointsEarnedValueUsd,
+    freeNightsApplied,
+    paidPointNights,
+    totalPointsRedeemed,
+    pointsRedeemedValueUsd,
+    fnbEligibleGuests,
+    fnbCreditValueUsd,
+    netEffectiveHotelCostUsd: awardNetEffectiveUsd,
+  };
+
+  const activeStay = hilton.bookingMode === 'points' ? pointsStay : cashStay;
+
+  const headlineCppUsd =
+    totalPointsRedeemed > 0
+      ? Math.max(0, cashStay.grossHotelCashUsd - pointsStay.grossHotelCashUsd) /
+        totalPointsRedeemed
+      : 0;
+
+  const cashOutlayNetOfEarnedPoints =
+    cashStay.hotelCashAfterCreditUsd - cashStay.hotelPointsEarnedValueUsd;
+  const awardOutlayNetOfEarnedPoints =
+    pointsStay.hotelCashAfterCreditUsd - pointsStay.hotelPointsEarnedValueUsd;
+
+  const trueNetCppUsd =
+    totalPointsRedeemed > 0
+      ? Math.max(0, cashOutlayNetOfEarnedPoints - awardOutlayNetOfEarnedPoints) /
+        totalPointsRedeemed
+      : 0;
+
+  const recommendedBookingMode: BookingMode =
+    pointsStay.netEffectiveHotelCostUsd < cashStay.netEffectiveHotelCostUsd ? 'points' : 'cash';
+
+  const cashVsPointsNetDeltaUsd =
+    cashStay.netEffectiveHotelCostUsd - pointsStay.netEffectiveHotelCostUsd;
+
+  return {
+    brand,
+    selectedTier,
+    effectiveTier,
+    tierUpgradedReason,
+    multipliers,
+    cashStay,
+    pointsStay,
+    activeStay,
+    headlineCppUsd,
+    trueNetCppUsd,
+    recommendedBookingMode,
+    cashVsPointsNetDeltaUsd,
+    resortFeeSavingsOnPointsUsd: cashResortFees,
+    fifthNightFreePointSavings: freeNightsApplied * pointsPerNight,
+  };
+}
+
+interface FlightGroundCalculation {
+  homeAccessUsd: number;
+  destGroundUsd: number;
+  rentalFuelUsd: number;
+  destParkingUsd: number;
+  nationalExecutiveSavingsUsd: number;
+  lines: ColumnBreakdownLine[];
+  pointsEarned: number;
+  cardSpendUsd: number;
+}
+
+function calculateFlightGroundAndAccess(params: {
+  nights: number;
+  homeAccessMode: AirportAccessMode;
+  airportParkingDays: number;
+  airportDailyParkingRate: number;
+  homeAirportRideshareRT: number;
+  destGroundMode: DestGroundMode;
+  destRideshareTotal: number;
+  dailyRentalRate: number;
+  useNationalExecutive: boolean;
+  rentalTaxesFees: number;
+  rentalFuelUsd: number;
+  destHotelDailyParking: number;
+  useSurpassCard: boolean;
+}): FlightGroundCalculation {
+  const {
+    nights,
+    homeAccessMode,
+    airportParkingDays,
+    airportDailyParkingRate,
+    homeAirportRideshareRT,
+    destGroundMode,
+    destRideshareTotal,
+    dailyRentalRate,
+    useNationalExecutive,
+    rentalTaxesFees,
+    rentalFuelUsd,
+    destHotelDailyParking,
+    useSurpassCard,
+  } = params;
+
+  const parkingDays = Math.max(0, clampNonNegative(airportParkingDays));
+  const homeAccessUsd =
+    homeAccessMode === 'parking'
+      ? parkingDays * clampNonNegative(airportDailyParkingRate)
+      : clampNonNegative(homeAirportRideshareRT);
+
+  const homeAccessPoints = useSurpassCard
+    ? Math.round(homeAccessUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+
+  const lines: ColumnBreakdownLine[] = [
+    {
+      key: 'home_access',
+      label:
+        homeAccessMode === 'parking'
+          ? `Home Airport Parking (${parkingDays}d)`
+          : 'Home Airport Rideshare / Transit',
+      amountUsd: homeAccessUsd,
+      pointsEarned: homeAccessPoints,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    },
+  ];
+
+  let destGroundUsd = 0;
+  let rentalFuelCost = 0;
+  let destParkingUsd = 0;
+  let nationalExecutiveSavingsUsd = 0;
+  let destPoints = 0;
+  let cardSpendUsd = homeAccessUsd;
+
+  if (destGroundMode === 'rideshare') {
+    destGroundUsd = clampNonNegative(destRideshareTotal);
+    destPoints = useSurpassCard
+      ? Math.round(destGroundUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+      : 0;
+    cardSpendUsd += destGroundUsd;
+
+    lines.push({
+      key: 'dest_rideshare',
+      label: 'Destination Rideshare / Transit',
+      amountUsd: destGroundUsd,
+      pointsEarned: destPoints,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    });
+  } else {
+    const baseRentalSubtotal = nights * clampNonNegative(dailyRentalRate);
+    nationalExecutiveSavingsUsd = useNationalExecutive
+      ? baseRentalSubtotal * AMEX_SURPASS_2026.nationalExecutiveDefaultDiscountRate
+      : 0;
+    const discountedRentalBase = Math.max(0, baseRentalSubtotal - nationalExecutiveSavingsUsd);
+    const taxesFees = clampNonNegative(rentalTaxesFees);
+    const rentalTotal = discountedRentalBase + taxesFees;
+    rentalFuelCost = clampNonNegative(rentalFuelUsd);
+    destParkingUsd = nights * clampNonNegative(destHotelDailyParking);
+    destGroundUsd = rentalTotal;
+
+    const rentalPts = useSurpassCard
+      ? Math.round(rentalTotal * AMEX_SURPASS_2026.multipliers.otherEligible)
+      : 0;
+    const fuelPts = useSurpassCard
+      ? Math.round(rentalFuelCost * AMEX_SURPASS_2026.multipliers.usGas)
+      : 0;
+    const parkingPts = useSurpassCard
+      ? Math.round(destParkingUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+      : 0;
+
+    destPoints = rentalPts + fuelPts + parkingPts;
+    cardSpendUsd += rentalTotal + rentalFuelCost + destParkingUsd;
+
+    lines.push({
+      key: 'dest_rental',
+      label: useNationalExecutive
+        ? 'Rental Car (National Executive -12%)'
+        : 'Rental Car + Taxes/Fees',
+      amountUsd: rentalTotal,
+      pointsEarned: rentalPts,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      note: useNationalExecutive
+        ? `Saved $${nationalExecutiveSavingsUsd.toFixed(0)} via Emerald Club Executive`
+        : undefined,
+    });
+    lines.push({
+      key: 'dest_rental_fuel',
+      label: 'Rental Fuel',
+      amountUsd: rentalFuelCost,
+      pointsEarned: fuelPts,
+      surpassMultiplierLabel: useSurpassCard ? '6x U.S. Gas' : undefined,
+    });
+    lines.push({
+      key: 'dest_hotel_parking',
+      label: `Hotel / City Parking (${nights}n)`,
+      amountUsd: destParkingUsd,
+      pointsEarned: parkingPts,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    });
+  }
+
+  return {
+    homeAccessUsd,
+    destGroundUsd: destGroundUsd + rentalFuelCost + destParkingUsd,
+    rentalFuelUsd: rentalFuelCost,
+    destParkingUsd,
+    nationalExecutiveSavingsUsd,
+    lines,
+    pointsEarned: homeAccessPoints + destPoints,
+    cardSpendUsd,
+  };
+}
+
+function finalizeStrictAccounting(params: {
+  transportSubtotalUsd: number;
+  transportPointsEarned: number;
+  activeStay: HotelStayValuation;
+  pointValuationUsd: number;
+}): {
+  grossCashOutOfPocketUsd: number;
+  postCreditCashOutOfPocketUsd: number;
+  fnbCashOffsetAppliedUsd: number;
+  totalPointsEarned: number;
+  totalPointsEarnedValueUsd: number;
+  netEffectiveCostUsd: number;
+} {
+  const { transportSubtotalUsd, transportPointsEarned, activeStay, pointValuationUsd } = params;
+
+  const grossCashOutOfPocketUsd =
+    transportSubtotalUsd + activeStay.grossHotelCashUsd + activeStay.amortizedCardFeeUsd;
+  const afterSurpassCashUsd = Math.max(
+    0,
+    grossCashOutOfPocketUsd - activeStay.surpassCreditAppliedUsd,
+  );
+  const fnbCashOffsetAppliedUsd = Math.min(afterSurpassCashUsd, activeStay.fnbCreditValueUsd);
+  const postCreditCashOutOfPocketUsd = Math.max(0, afterSurpassCashUsd - fnbCashOffsetAppliedUsd);
+
+  const totalPointsEarned = transportPointsEarned + activeStay.totalHotelPointsEarned;
+  const totalPointsEarnedValueUsd = totalPointsEarned * pointValuationUsd;
+
+  // Strictly: Net Effective Cost = Post-Credit Cash - Earned Points Value (never adding time-value dollars)
+  // Guaranteeing: Net Effective Cost <= Post-Credit Cash <= Gross Cash Out-of-Pocket
+  const netEffectiveCostUsd = postCreditCashOutOfPocketUsd - totalPointsEarnedValueUsd;
+
+  return {
+    grossCashOutOfPocketUsd,
+    postCreditCashOutOfPocketUsd,
+    fnbCashOffsetAppliedUsd,
+    totalPointsEarned,
+    totalPointsEarnedValueUsd,
+    netEffectiveCostUsd,
+  };
+}
+
+function buildDriveColumn(
+  state: OptimizerState,
+  hotel: HotelEvaluationSummary,
+): TravelModeResult {
+  const { trip, assumptions, drive, hilton, wallet } = state;
+  const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const miles = clampNonNegative(trip.roundTripMiles);
+  const mpg = Math.max(1, clampNonNegative(assumptions.vehicleMpg));
+  const gasPrice = clampNonNegative(assumptions.gasPricePerGallon);
+  const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
+  const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
+  const useSurpassCard = hasSurpassCard && hilton.payWithSurpassCard;
+
+  const pumpFuelUsd = (miles / mpg) * gasPrice;
+
+  // Anti-double-counting rule: IRS 2026 standard rate ($0.76/mi, IR-2026-29) includes fuel + wear-and-tear.
+  const fuelCashUsd = assumptions.useIrsStandardRate ? 0 : pumpFuelUsd;
+  const wearAndTearUsd = assumptions.useIrsStandardRate
+    ? 0
+    : assumptions.includeWearAndTear
+      ? miles * clampNonNegative(assumptions.perMileMaintenanceRate)
+      : 0;
+  const irsMileageUsd = assumptions.useIrsStandardRate
+    ? miles * clampNonNegative(assumptions.irsPerMileRate)
+    : 0;
+
+  const tollsUsd = clampNonNegative(drive.tollsUsd);
+  const enRouteHotelUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteHotelUsd) : 0;
+  const enRouteMealsUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteMealsUsd) : 0;
+  const destParkingUsd = nights * clampNonNegative(drive.dailyDestinationParkingUsd);
+
+  const gasPoints = useSurpassCard
+    ? Math.round(pumpFuelUsd * AMEX_SURPASS_2026.multipliers.usGas)
+    : 0;
+  const tollsPoints = useSurpassCard
+    ? Math.round(tollsUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const enRouteHotelPoints = useSurpassCard
+    ? Math.round(enRouteHotelUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const enRouteMealsPoints = useSurpassCard
+    ? Math.round(enRouteMealsUsd * AMEX_SURPASS_2026.multipliers.usRestaurants)
+    : 0;
+  const destParkingPoints = useSurpassCard
+    ? Math.round(destParkingUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+
+  const lines: ColumnBreakdownLine[] = assumptions.useIrsStandardRate
+    ? [
+        {
+          key: 'irs_mileage',
+          label: `IRS Mileage Allowance (${miles.toLocaleString()} mi @ $${assumptions.irsPerMileRate.toFixed(2)}/mi)`,
+          amountUsd: irsMileageUsd,
+          pointsEarned: gasPoints,
+          surpassMultiplierLabel: useSurpassCard ? '6x Gas Pump Pts' : undefined,
+          note: `Includes fuel ($${pumpFuelUsd.toFixed(2)} est. at pump) & depreciation (IRS IR-2026-29)`,
+        },
+      ]
+    : [
+        {
+          key: 'fuel',
+          label: `Fuel (${miles.toLocaleString()} mi / ${mpg} MPG)`,
+          amountUsd: fuelCashUsd,
+          pointsEarned: gasPoints,
+          surpassMultiplierLabel: useSurpassCard ? '6x U.S. Gas' : undefined,
+        },
+        {
+          key: 'wear_and_tear',
+          label: assumptions.includeWearAndTear
+            ? `Wear & Tear ($${assumptions.perMileMaintenanceRate.toFixed(2)}/mi)`
+            : 'Wear & Tear (Disabled)',
+          amountUsd: wearAndTearUsd,
+          pointsEarned: 0,
+        },
+      ];
+
+  lines.push({
+    key: 'tolls',
+    label: 'Tolls & Road Fees',
+    amountUsd: tollsUsd,
+    pointsEarned: tollsPoints,
+    surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+  });
+
+  if (drive.includeEnRouteStop) {
+    lines.push({
+      key: 'en_route_hotel',
+      label: 'En-Route Overnight Hotel',
+      amountUsd: enRouteHotelUsd,
+      pointsEarned: enRouteHotelPoints,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    });
+    lines.push({
+      key: 'en_route_meals',
+      label: 'En-Route Road Meals',
+      amountUsd: enRouteMealsUsd,
+      pointsEarned: enRouteMealsPoints,
+      surpassMultiplierLabel: useSurpassCard ? '6x Dining' : undefined,
+    });
+  }
+
+  lines.push({
+    key: 'dest_parking',
+    label: `Destination Parking (${nights}n)`,
+    amountUsd: destParkingUsd,
+    pointsEarned: destParkingPoints,
+    surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+  });
+
+  const baseTransportUsd = fuelCashUsd + wearAndTearUsd + irsMileageUsd;
+  const ancillaryFeesUsd = tollsUsd + enRouteHotelUsd + enRouteMealsUsd;
+  const groundAndParkingUsd = destParkingUsd;
+  const transportSubtotalUsd = baseTransportUsd + ancillaryFeesUsd + groundAndParkingUsd;
+
+  const transportPointsEarned =
+    gasPoints + tollsPoints + enRouteHotelPoints + enRouteMealsPoints + destParkingPoints;
+  const transportPointsValueUsd = transportPointsEarned * pointValuationUsd;
+
+  const drivingHours = drive.autoCalcHoursFromSpeed
+    ? miles / Math.max(10, clampNonNegative(drive.avgSpeedMph))
+    : clampNonNegative(drive.manualDrivingHoursRT);
+  const restHours = drive.autoRestStops
+    ? (drivingHours / 3) * (clampNonNegative(drive.restStopMinutesPer3Hours) / 60)
+    : clampNonNegative(drive.restStopHoursRT);
+  const totalTravelHours = drivingHours + restHours;
+
+  const activeStay = hotel.activeStay;
+  const accounting = finalizeStrictAccounting({
+    transportSubtotalUsd,
+    transportPointsEarned,
+    activeStay,
+    pointValuationUsd,
+  });
+
+  const totalCardSpendUsd = useSurpassCard
+    ? pumpFuelUsd +
+      tollsUsd +
+      enRouteHotelUsd +
+      enRouteMealsUsd +
+      destParkingUsd +
+      activeStay.grossHotelCashUsd
+    : 0;
+
+  const routeSourceLabel =
+    trip.routeMeasureSource === 'live_route'
+      ? 'LIVE · OSRM'
+      : trip.routeMeasureSource === 'manual'
+        ? 'MANUAL ROUTE'
+        : 'ESTIMATED ROUTE';
+
+  return {
+    mode: 'drive',
+    label: 'Drive',
+    subtitle: `${miles.toLocaleString()} mi round-trip · Personal Vehicle`,
+    carrierSummaryLabel: `${miles.toLocaleString()} mi RT highway`,
+    fareProvenanceLabel: assumptions.useIrsStandardRate
+      ? `${routeSourceLabel} · IRS IR-2026-29`
+      : routeSourceLabel,
+    checkedBagWaiverLabel: null,
+    carryOnWaiverLabel: null,
+    lines,
+    baseTransportUsd,
+    ancillaryFeesUsd,
+    groundAndParkingUsd,
+    transportSubtotalUsd,
+    transportPointsEarned,
+    transportPointsValueUsd,
+    hotelGrossCashUsd: activeStay.grossHotelCashUsd,
+    hotelCashAfterCreditUsd: activeStay.hotelCashAfterCreditUsd,
+    surpassCreditAppliedUsd: activeStay.surpassCreditAppliedUsd,
+    fnbCashOffsetAppliedUsd: accounting.fnbCashOffsetAppliedUsd,
+    amortizedCardFeeUsd: activeStay.amortizedCardFeeUsd,
+    fnbCreditValueUsd: activeStay.fnbCreditValueUsd,
+    grossCashOutOfPocketUsd: accounting.grossCashOutOfPocketUsd,
+    postCreditCashOutOfPocketUsd: accounting.postCreditCashOutOfPocketUsd,
+    totalPointsEarned: accounting.totalPointsEarned,
+    totalPointsEarnedValueUsd: accounting.totalPointsEarnedValueUsd,
+    pointsRedeemedValueUsd: activeStay.pointsRedeemedValueUsd,
+    netEffectiveCostUsd: accounting.netEffectiveCostUsd,
+    totalTravelHours,
+    hoursSavedVsDrive: 0,
+    costPerHourSavedVsDrive: null,
+    totalCardSpendUsd,
+    nationalExecutiveSavingsUsd: 0,
+  };
+}
+
+function buildFlyBudgetColumn(
+  state: OptimizerState,
+  hotel: HotelEvaluationSummary,
+  driveResult: TravelModeResult,
+): TravelModeResult {
+  const { trip, assumptions, flyBudget, hilton, wallet } = state;
+  const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const travelers = enforceTravelerCount(trip.travelers);
+  const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
+  const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
+  const useSurpassCard = hasSurpassCard && hilton.payWithSurpassCard;
+
+  const resolvedFees = resolveCarrierBagAndSeatFees({
+    carrierId: flyBudget.carrierId,
+    bucket: 'budget',
+    includeCarryOn: flyBudget.includeCarryOn,
+    includeCheckedBags: flyBudget.includeCheckedBags,
+    includeSeatSelection: flyBudget.includeSeatSelection,
+    wallet,
+    useCarrierDefaultBags: flyBudget.useCarrierDefaultBags,
+    manualCarryOnPerPersonUsd: flyBudget.roundTripCarryOnFeePerPerson,
+    manualCheckedBagPerPersonUsd: flyBudget.roundTripCheckedBagFeePerPerson,
+    manualSeatFeePerPersonUsd: flyBudget.roundTripSeatFeePerPerson,
+  });
+
+  const baseAirfareUsd = travelers * clampNonNegative(flyBudget.roundTripFarePerPerson);
+  const carryOnFeesUsd = travelers * resolvedFees.carryOnPerPersonUsd;
+  const checkedBagFeesUsd = travelers * resolvedFees.checkedBagPerPersonUsd;
+  const seatFeesUsd = travelers * resolvedFees.seatFeePerPersonUsd;
+
+  const airfarePts = useSurpassCard
+    ? Math.round(baseAirfareUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const carryOnPts = useSurpassCard
+    ? Math.round(carryOnFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const checkedBagPts = useSurpassCard
+    ? Math.round(checkedBagFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const seatPts = useSurpassCard
+    ? Math.round(seatFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const ancillaryFeesUsd = carryOnFeesUsd + checkedBagFeesUsd + seatFeesUsd;
+  const ancillaryPts = carryOnPts + checkedBagPts + seatPts;
+
+  const ground = calculateFlightGroundAndAccess({
+    nights,
+    homeAccessMode: flyBudget.homeAccessMode,
+    airportParkingDays: flyBudget.airportParkingDays,
+    airportDailyParkingRate: flyBudget.airportDailyParkingRate,
+    homeAirportRideshareRT: flyBudget.homeAirportRideshareRT,
+    destGroundMode: flyBudget.destGroundMode,
+    destRideshareTotal: flyBudget.destRideshareTotal,
+    dailyRentalRate: flyBudget.dailyRentalRate,
+    useNationalExecutive: flyBudget.useNationalExecutive && hasSurpassCard,
+    rentalTaxesFees: flyBudget.rentalTaxesFees,
+    rentalFuelUsd: flyBudget.rentalFuelUsd,
+    destHotelDailyParking: flyBudget.destHotelDailyParking,
+    useSurpassCard,
+  });
+
+  const lines: ColumnBreakdownLine[] = [
+    {
+      key: 'base_airfare',
+      label: `Base Airfare (${travelers} × $${flyBudget.roundTripFarePerPerson.toFixed(0)})`,
+      amountUsd: baseAirfareUsd,
+      pointsEarned: airfarePts,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      note:
+        flyBudget.fareSource === 'live_serpapi'
+          ? 'LIVE · GOOGLE FLIGHTS'
+          : 'MANUAL · ENTER LIVE FARE',
+    },
+    {
+      key: 'personal_item',
+      label: 'Personal Item (Underseat)',
+      amountUsd: 0,
+      pointsEarned: 0,
+      note: 'Included ($0)',
+    },
+    {
+      key: 'carry_on',
+      label: `Carry-On Bags (${travelers} × $${resolvedFees.carryOnPerPersonUsd.toFixed(0)})`,
+      amountUsd: carryOnFeesUsd,
+      pointsEarned: carryOnPts,
+      surpassMultiplierLabel: useSurpassCard && carryOnFeesUsd > 0 ? '3x' : undefined,
+      note: resolvedFees.carryOnWaiverLabel ?? undefined,
+    },
+    {
+      key: 'checked_bag',
+      label: `1st Checked Bag (${travelers} × $${resolvedFees.checkedBagPerPersonUsd.toFixed(0)})`,
+      amountUsd: checkedBagFeesUsd,
+      pointsEarned: checkedBagPts,
+      surpassMultiplierLabel: useSurpassCard && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      note:
+        resolvedFees.checkedBagWaiverLabel ??
+        (!flyBudget.includeCheckedBags ? 'Not selected' : undefined),
+    },
+    {
+      key: 'seat_fees',
+      label: `Seat Selection (${travelers} × $${resolvedFees.seatFeePerPersonUsd.toFixed(0)})`,
+      amountUsd: seatFeesUsd,
+      pointsEarned: seatPts,
+      surpassMultiplierLabel: useSurpassCard && seatFeesUsd > 0 ? '3x' : undefined,
+    },
+    ...ground.lines,
+  ];
+
+  const baseTransportUsd = baseAirfareUsd;
+  const groundAndParkingUsd = ground.homeAccessUsd + ground.destGroundUsd;
+  const transportSubtotalUsd = baseTransportUsd + ancillaryFeesUsd + groundAndParkingUsd;
+
+  const transportPointsEarned = airfarePts + ancillaryPts + ground.pointsEarned;
+  const transportPointsValueUsd = transportPointsEarned * pointValuationUsd;
+
+  const totalTravelHours =
+    clampNonNegative(flyBudget.airportBufferHoursRT) +
+    clampNonNegative(flyBudget.flightHoursRT) +
+    clampNonNegative(flyBudget.layoverHoursRT) +
+    clampNonNegative(flyBudget.groundTransferHoursRT);
+
+  const activeStay = hotel.activeStay;
+  const accounting = finalizeStrictAccounting({
+    transportSubtotalUsd,
+    transportPointsEarned,
+    activeStay,
+    pointValuationUsd,
+  });
+
+  const hoursSavedVsDrive = driveResult.totalTravelHours - totalTravelHours;
+  const costPerHourSavedVsDrive =
+    hoursSavedVsDrive > 0
+      ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
+      : null;
+
+  const totalCardSpendUsd = useSurpassCard
+    ? baseAirfareUsd + ancillaryFeesUsd + ground.cardSpendUsd + activeStay.grossHotelCashUsd
+    : 0;
+
+  const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
+  const stopsPart = flyBudget.stopsLabel || 'ULCC / Basic';
+
+  return {
+    mode: 'fly_budget',
+    label: 'Fly Budget',
+    subtitle: `${carrierDisplay} · Explicit Ancillaries`,
+    carrierSummaryLabel: `${carrierDisplay} · ${stopsPart}`,
+    fareProvenanceLabel:
+      flyBudget.fareSource === 'live_serpapi'
+        ? 'LIVE · GOOGLE FLIGHTS'
+        : 'MANUAL · ENTER LIVE FARE',
+    checkedBagWaiverLabel: resolvedFees.checkedBagWaiverLabel,
+    carryOnWaiverLabel: resolvedFees.carryOnWaiverLabel,
+    lines,
+    baseTransportUsd,
+    ancillaryFeesUsd,
+    groundAndParkingUsd,
+    transportSubtotalUsd,
+    transportPointsEarned,
+    transportPointsValueUsd,
+    hotelGrossCashUsd: activeStay.grossHotelCashUsd,
+    hotelCashAfterCreditUsd: activeStay.hotelCashAfterCreditUsd,
+    surpassCreditAppliedUsd: activeStay.surpassCreditAppliedUsd,
+    fnbCashOffsetAppliedUsd: accounting.fnbCashOffsetAppliedUsd,
+    amortizedCardFeeUsd: activeStay.amortizedCardFeeUsd,
+    fnbCreditValueUsd: activeStay.fnbCreditValueUsd,
+    grossCashOutOfPocketUsd: accounting.grossCashOutOfPocketUsd,
+    postCreditCashOutOfPocketUsd: accounting.postCreditCashOutOfPocketUsd,
+    totalPointsEarned: accounting.totalPointsEarned,
+    totalPointsEarnedValueUsd: accounting.totalPointsEarnedValueUsd,
+    pointsRedeemedValueUsd: activeStay.pointsRedeemedValueUsd,
+    netEffectiveCostUsd: accounting.netEffectiveCostUsd,
+    totalTravelHours,
+    hoursSavedVsDrive,
+    costPerHourSavedVsDrive,
+    totalCardSpendUsd,
+    nationalExecutiveSavingsUsd: ground.nationalExecutiveSavingsUsd,
+  };
+}
+
+function buildFlyStandardColumn(
+  state: OptimizerState,
+  hotel: HotelEvaluationSummary,
+  driveResult: TravelModeResult,
+): TravelModeResult {
+  const { trip, assumptions, flyStandard, hilton, wallet } = state;
+  const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const travelers = enforceTravelerCount(trip.travelers);
+  const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
+  const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
+  const useSurpassCard = hasSurpassCard && hilton.payWithSurpassCard;
+
+  const resolvedFees = resolveCarrierBagAndSeatFees({
+    carrierId: flyStandard.carrierId,
+    bucket: 'standard',
+    includeCarryOn: true,
+    includeCheckedBags: flyStandard.includeCheckedBags,
+    includeSeatSelection: flyStandard.preferredSeatUpgradePerPerson > 0,
+    wallet,
+    useCarrierDefaultBags: flyStandard.useCarrierDefaultBags,
+    manualCheckedBagPerPersonUsd: flyStandard.roundTripCheckedBagFeePerPerson,
+    manualSeatFeePerPersonUsd: flyStandard.preferredSeatUpgradePerPerson,
+  });
+
+  const baseAirfareUsd = travelers * clampNonNegative(flyStandard.roundTripFarePerPerson);
+  const checkedBagFeesUsd = travelers * resolvedFees.checkedBagPerPersonUsd;
+  const seatFeesUsd = travelers * clampNonNegative(flyStandard.preferredSeatUpgradePerPerson);
+  const ancillaryFeesUsd = checkedBagFeesUsd + seatFeesUsd;
+
+  const airfarePts = useSurpassCard
+    ? Math.round(baseAirfareUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const ancillaryPts = useSurpassCard
+    ? Math.round(ancillaryFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+
+  const ground = calculateFlightGroundAndAccess({
+    nights,
+    homeAccessMode: flyStandard.homeAccessMode,
+    airportParkingDays: flyStandard.airportParkingDays,
+    airportDailyParkingRate: flyStandard.airportDailyParkingRate,
+    homeAirportRideshareRT: flyStandard.homeAirportRideshareRT,
+    destGroundMode: flyStandard.destGroundMode,
+    destRideshareTotal: flyStandard.destRideshareTotal,
+    dailyRentalRate: flyStandard.dailyRentalRate,
+    useNationalExecutive: flyStandard.useNationalExecutive && hasSurpassCard,
+    rentalTaxesFees: flyStandard.rentalTaxesFees,
+    rentalFuelUsd: flyStandard.rentalFuelUsd,
+    destHotelDailyParking: flyStandard.destHotelDailyParking,
+    useSurpassCard,
+  });
+
+  const lines: ColumnBreakdownLine[] = [
+    {
+      key: 'base_airfare',
+      label: `Main Cabin Airfare (${travelers} × $${flyStandard.roundTripFarePerPerson.toFixed(0)})`,
+      amountUsd: baseAirfareUsd,
+      pointsEarned: airfarePts,
+      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      note:
+        flyStandard.fareSource === 'live_serpapi'
+          ? 'LIVE · GOOGLE FLIGHTS'
+          : 'MANUAL · ENTER LIVE FARE',
+    },
+    {
+      key: 'included_carryon_seat',
+      label: 'Carry-On & Standard Seat',
+      amountUsd: 0,
+      pointsEarned: 0,
+      note: 'Included ($0)',
+    },
+    {
+      key: 'checked_bag',
+      label: flyStandard.includeCheckedBags
+        ? `1st Checked Bag (${travelers} × $${resolvedFees.checkedBagPerPersonUsd.toFixed(0)})`
+        : 'Checked Bags (Not Added)',
+      amountUsd: checkedBagFeesUsd,
+      pointsEarned: useSurpassCard ? Math.round(checkedBagFeesUsd * 3) : 0,
+      surpassMultiplierLabel: useSurpassCard && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      note: resolvedFees.checkedBagWaiverLabel ?? undefined,
+    },
+    ...(seatFeesUsd > 0
+      ? [
+          {
+            key: 'preferred_seat',
+            label: `Seat Upgrade (${travelers} × $${flyStandard.preferredSeatUpgradePerPerson.toFixed(0)})`,
+            amountUsd: seatFeesUsd,
+            pointsEarned: useSurpassCard ? Math.round(seatFeesUsd * 3) : 0,
+            surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+          },
+        ]
+      : []),
+    ...ground.lines,
+  ];
+
+  const baseTransportUsd = baseAirfareUsd;
+  const groundAndParkingUsd = ground.homeAccessUsd + ground.destGroundUsd;
+  const transportSubtotalUsd = baseTransportUsd + ancillaryFeesUsd + groundAndParkingUsd;
+
+  const transportPointsEarned = airfarePts + ancillaryPts + ground.pointsEarned;
+  const transportPointsValueUsd = transportPointsEarned * pointValuationUsd;
+
+  const totalTravelHours =
+    clampNonNegative(flyStandard.airportBufferHoursRT) +
+    clampNonNegative(flyStandard.flightHoursRT) +
+    clampNonNegative(flyStandard.connectionHoursRT) +
+    clampNonNegative(flyStandard.groundTransferHoursRT);
+
+  const activeStay = hotel.activeStay;
+  const accounting = finalizeStrictAccounting({
+    transportSubtotalUsd,
+    transportPointsEarned,
+    activeStay,
+    pointValuationUsd,
+  });
+
+  const hoursSavedVsDrive = driveResult.totalTravelHours - totalTravelHours;
+  const costPerHourSavedVsDrive =
+    hoursSavedVsDrive > 0
+      ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
+      : null;
+
+  const totalCardSpendUsd = useSurpassCard
+    ? baseAirfareUsd + ancillaryFeesUsd + ground.cardSpendUsd + activeStay.grossHotelCashUsd
+    : 0;
+
+  const carrierDisplay = flyStandard.carrierLabel || resolvedFees.profile.name;
+  const stopsPart = flyStandard.stopsLabel || 'Main Cabin';
+
+  return {
+    mode: 'fly_standard',
+    label: 'Fly Standard',
+    subtitle: `${carrierDisplay} · Main Cabin`,
+    carrierSummaryLabel: `${carrierDisplay} · ${stopsPart}`,
+    fareProvenanceLabel:
+      flyStandard.fareSource === 'live_serpapi'
+        ? 'LIVE · GOOGLE FLIGHTS'
+        : 'MANUAL · ENTER LIVE FARE',
+    checkedBagWaiverLabel: resolvedFees.checkedBagWaiverLabel,
+    carryOnWaiverLabel: resolvedFees.carryOnWaiverLabel,
+    lines,
+    baseTransportUsd,
+    ancillaryFeesUsd,
+    groundAndParkingUsd,
+    transportSubtotalUsd,
+    transportPointsEarned,
+    transportPointsValueUsd,
+    hotelGrossCashUsd: activeStay.grossHotelCashUsd,
+    hotelCashAfterCreditUsd: activeStay.hotelCashAfterCreditUsd,
+    surpassCreditAppliedUsd: activeStay.surpassCreditAppliedUsd,
+    fnbCashOffsetAppliedUsd: accounting.fnbCashOffsetAppliedUsd,
+    amortizedCardFeeUsd: activeStay.amortizedCardFeeUsd,
+    fnbCreditValueUsd: activeStay.fnbCreditValueUsd,
+    grossCashOutOfPocketUsd: accounting.grossCashOutOfPocketUsd,
+    postCreditCashOutOfPocketUsd: accounting.postCreditCashOutOfPocketUsd,
+    totalPointsEarned: accounting.totalPointsEarned,
+    totalPointsEarnedValueUsd: accounting.totalPointsEarnedValueUsd,
+    pointsRedeemedValueUsd: activeStay.pointsRedeemedValueUsd,
+    netEffectiveCostUsd: accounting.netEffectiveCostUsd,
+    totalTravelHours,
+    hoursSavedVsDrive,
+    costPerHourSavedVsDrive,
+    totalCardSpendUsd,
+    nationalExecutiveSavingsUsd: ground.nationalExecutiveSavingsUsd,
+  };
+}
+
+function check2026TierQualified(params: {
+  tier: HiltonTierRule;
+  nights: number;
+  stays: number;
+  eligibleSpend: number;
+  hasSurpassCard: boolean;
+  surpassSpend: number;
+}): boolean {
+  const { tier, nights, stays, eligibleSpend, hasSurpassCard, surpassSpend } = params;
+  if (tier.id === 'member') return true;
+  if (tier.id === 'gold' && hasSurpassCard) return true;
+  if (
+    tier.id === 'diamond' &&
+    hasSurpassCard &&
+    surpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd
+  ) {
+    return true;
+  }
+
+  if (tier.requiresBothActivityAndSpend) {
+    const activityMet = nights >= tier.nightsRequired || stays >= tier.staysRequired;
+    const spendMet = eligibleSpend >= tier.eligibleSpendRequired;
+    return activityMet && spendMet;
+  }
+
+  return (
+    nights >= tier.nightsRequired ||
+    stays >= tier.staysRequired ||
+    eligibleSpend >= tier.eligibleSpendRequired
+  );
+}
+
+export function calculateTierAndMilestoneProgress(
+  state: OptimizerState,
+  hotel: HotelEvaluationSummary,
+  projectedCardSpendUsd: number,
+): TierAndMilestoneSummary {
+  const { trip, ytd, hilton, wallet } = state;
+  const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
+  const nightsAdded = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const beforeNights = Math.round(clampNonNegative(ytd.ytdNights));
+  const afterNights = beforeNights + nightsAdded;
+
+  const beforeStays = Math.round(clampNonNegative(ytd.ytdStays));
+  const afterStays = beforeStays + 1;
+
+  const beforeEligibleSpend = clampNonNegative(ytd.ytdEligibleHiltonSpend);
+  const afterEligibleSpend = beforeEligibleSpend + hotel.activeStay.eligibleBaseSpendUsd;
+
+  const beforeSurpassSpend = clampNonNegative(ytd.ytdSurpassSpend);
+  const afterSurpassSpend =
+    hasSurpassCard && hilton.payWithSurpassCard
+      ? beforeSurpassSpend + projectedCardSpendUsd
+      : beforeSurpassSpend;
+
+  const tierChecks: TierStatusCheck[] = HILTON_2026_TIER_ORDER.filter((id) => id !== 'member').map(
+    (id) => {
+      const tier = HILTON_2026_TIERS[id];
+      const qualifiedBeforeTrip = check2026TierQualified({
+        tier,
+        nights: beforeNights,
+        stays: beforeStays,
+        eligibleSpend: beforeEligibleSpend,
+        hasSurpassCard,
+        surpassSpend: beforeSurpassSpend,
+      });
+      const qualifiedAfterTrip = check2026TierQualified({
+        tier,
+        nights: afterNights,
+        stays: afterStays,
+        eligibleSpend: afterEligibleSpend,
+        hasSurpassCard,
+        surpassSpend: afterSurpassSpend,
+      });
+
+      const nightsProgressPct = Math.min(100, (afterNights / tier.nightsRequired) * 100);
+      const staysProgressPct = Math.min(100, (afterStays / tier.staysRequired) * 100);
+      const spendProgressPct = Math.min(100, (afterEligibleSpend / tier.eligibleSpendRequired) * 100);
+
+      const overallProgressPct = tier.requiresBothActivityAndSpend
+        ? Math.min(Math.max(nightsProgressPct, staysProgressPct), spendProgressPct)
+        : Math.max(nightsProgressPct, staysProgressPct, spendProgressPct);
+
+      let remainingText = 'Qualified';
+      if (!qualifiedAfterTrip) {
+        if (tier.requiresBothActivityAndSpend) {
+          const nRem = Math.max(0, tier.nightsRequired - afterNights);
+          const sRem = Math.max(0, tier.staysRequired - afterStays);
+          const spRem = Math.max(0, tier.eligibleSpendRequired - afterEligibleSpend);
+          const activityPart =
+            nRem === 0 || sRem === 0
+              ? 'Activity met'
+              : `${nRem} nights (or ${sRem} stays)`;
+          const spendPart = spRem === 0 ? 'Spend met' : `$${spRem.toLocaleString()} spend`;
+          remainingText = `Need ${activityPart} + ${spendPart}`;
+        } else {
+          const nRem = Math.max(0, tier.nightsRequired - afterNights);
+          const sRem = Math.max(0, tier.staysRequired - afterStays);
+          const spRem = Math.max(0, tier.eligibleSpendRequired - afterEligibleSpend);
+          remainingText = `${nRem} nights OR ${sRem} stays OR $${spRem.toLocaleString()} spend`;
+        }
+      } else if (!qualifiedBeforeTrip && qualifiedAfterTrip) {
+        remainingText = 'Unlocked on this trip';
+      } else if (id === 'gold' && hasSurpassCard) {
+        remainingText = 'Included via Amex Surpass';
+      } else if (
+        id === 'diamond' &&
+        hasSurpassCard &&
+        afterSurpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
+        afterNights < tier.nightsRequired &&
+        afterStays < tier.staysRequired &&
+        afterEligibleSpend < tier.eligibleSpendRequired
+      ) {
+        remainingText = 'Unlocked via $40K Surpass spend';
+      }
+
+      return {
+        tier,
+        qualifiedBeforeTrip,
+        qualifiedAfterTrip,
+        nightsProgressPct,
+        staysProgressPct,
+        spendProgressPct,
+        overallProgressPct,
+        remainingText,
+      };
+    },
+  );
+
+  let highestBefore: HiltonTierRule = HILTON_2026_TIERS.member;
+  let highestAfter: HiltonTierRule = HILTON_2026_TIERS.member;
+  for (const check of tierChecks) {
+    if (check.qualifiedBeforeTrip) highestBefore = check.tier;
+    if (check.qualifiedAfterTrip) highestAfter = check.tier;
+  }
+
+  const fnrTarget = AMEX_SURPASS_2026.spendMilestones.freeNightRewardSpendUsd;
+  const diamondTarget = AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd;
+
+  return {
+    beforeNights,
+    afterNights,
+    beforeStays,
+    afterStays,
+    beforeEligibleSpend,
+    afterEligibleSpend,
+    beforeSurpassSpend,
+    afterSurpassSpend,
+    rolloverNightsTo2027: HILTON_2026_POLICY_FLAGS.rolloverNights2026To2027,
+    highestEarnedTierBefore: highestBefore,
+    highestEarnedTierAfter: highestAfter,
+    tierChecks,
+    fnrMilestone: {
+      targetUsd: fnrTarget,
+      beforePct: Math.min(100, (beforeSurpassSpend / fnrTarget) * 100),
+      afterPct: Math.min(100, (afterSurpassSpend / fnrTarget) * 100),
+      unlockedBefore: hasSurpassCard && beforeSurpassSpend >= fnrTarget,
+      unlockedAfter: hasSurpassCard && afterSurpassSpend >= fnrTarget,
+      remainingAfterUsd: Math.max(0, fnrTarget - afterSurpassSpend),
+    },
+    diamondSpendMilestone: {
+      targetUsd: diamondTarget,
+      beforePct: Math.min(100, (beforeSurpassSpend / diamondTarget) * 100),
+      afterPct: Math.min(100, (afterSurpassSpend / diamondTarget) * 100),
+      unlockedBefore: hasSurpassCard && beforeSurpassSpend >= diamondTarget,
+      unlockedAfter: hasSurpassCard && afterSurpassSpend >= diamondTarget,
+      remainingAfterUsd: Math.max(0, diamondTarget - afterSurpassSpend),
+    },
+  };
+}
+
+function solveBreakEvenFarePerPerson(params: {
+  driveNetCost: number;
+  flyNetCost: number;
+  currentFarePerPerson: number;
+  travelers: 1 | 2;
+  useSurpassCard: boolean;
+  pointValuationUsd: number;
+}): number | null {
+  const {
+    driveNetCost,
+    flyNetCost,
+    currentFarePerPerson,
+    travelers,
+    useSurpassCard,
+    pointValuationUsd,
+  } = params;
+
+  const marginalNetFactor =
+    travelers * (1 - (useSurpassCard ? AMEX_SURPASS_2026.multipliers.otherEligible * pointValuationUsd : 0));
+  if (marginalNetFactor <= 0) return null;
+
+  const currentFareContributionNet = currentFarePerPerson * marginalNetFactor;
+  const nonFareFlyNetCost = flyNetCost - currentFareContributionNet;
+  const solved = (driveNetCost - nonFareFlyNetCost) / marginalNetFactor;
+  return solved >= 0 ? solved : null;
+}
+
+export function calculateOptimizerResults(state: OptimizerState): OptimizerResults {
+  const hotel = calculateHotelStayEvaluation(state);
+  const drive = buildDriveColumn(state, hotel);
+  const flyBudget = buildFlyBudgetColumn(state, hotel, drive);
+  const flyStandard = buildFlyStandardColumn(state, hotel, drive);
+
+  const columnOrder = [drive, flyBudget, flyStandard];
+  const columns: Record<TravelModeId, TravelModeResult> = {
+    drive,
+    fly_budget: flyBudget,
+    fly_standard: flyStandard,
+  };
+
+  const activeSpendColumn = state.chosenMode ? columns[state.chosenMode] : drive;
+  const tiersAndMilestones = calculateTierAndMilestoneProgress(
+    state,
+    hotel,
+    activeSpendColumn.totalCardSpendUsd,
+  );
+
+  const travelers = enforceTravelerCount(state.trip.travelers);
+  const hasSurpassCard = state.hilton.hasSurpassCard && state.wallet.amexHiltonSurpass;
+  const useSurpassCard = hasSurpassCard && state.hilton.payWithSurpassCard;
+  const pointValuationUsd = clampNonNegative(state.assumptions.pointValuationUsd);
+
+  const flyBudgetMaxRoundTripFarePerPerson = solveBreakEvenFarePerPerson({
+    driveNetCost: drive.netEffectiveCostUsd,
+    flyNetCost: flyBudget.netEffectiveCostUsd,
+    currentFarePerPerson: clampNonNegative(state.flyBudget.roundTripFarePerPerson),
+    travelers,
+    useSurpassCard,
+    pointValuationUsd,
+  });
+
+  const flyStandardMaxRoundTripFarePerPerson = solveBreakEvenFarePerPerson({
+    driveNetCost: drive.netEffectiveCostUsd,
+    flyNetCost: flyStandard.netEffectiveCostUsd,
+    currentFarePerPerson: clampNonNegative(state.flyStandard.roundTripFarePerPerson),
+    travelers,
+    useSurpassCard,
+    pointValuationUsd,
+  });
+
+  const breakEven: BreakEvenAnalysis = {
+    flyBudgetMaxRoundTripFarePerPerson,
+    flyStandardMaxRoundTripFarePerPerson,
+    pointsBreakEvenCppUsd: hotel.pointsStay.totalPointsRedeemed > 0 ? hotel.trueNetCppUsd : null,
+  };
+
+  return {
+    hotel,
+    columns,
+    columnOrder,
+    tiersAndMilestones,
+    breakEven,
+  };
+}

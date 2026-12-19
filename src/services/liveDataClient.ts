@@ -1,0 +1,375 @@
+import { findNearestAirports, getAirportByIata, haversineMiles } from '../data/usAirports';
+import type {
+  FlightsApiResponse,
+  FuelGrade,
+  GasApiResponse,
+  HotelsApiResponse,
+  RouteApiResponse,
+} from '../types/optimizer';
+import { computeRegionalFallbackGasPrice } from './gasPriceService';
+import { calculateRouteBetweenPlaces } from './locationRouteService';
+
+export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v2:';
+
+interface ClientCacheEntry<T> {
+  savedAt: number;
+  data: T;
+}
+
+function readClientCache<T>(key: string, storage?: Storage, nowMs = Date.now()): T | null {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    const raw = store?.getItem(`${CLIENT_CACHE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ClientCacheEntry<T>>;
+    if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt >= CLIENT_CACHE_TTL_MS) {
+      store?.removeItem(`${CLIENT_CACHE_PREFIX}${key}`);
+      return null;
+    }
+    return parsed.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientCache<T>(
+  key: string,
+  data: T,
+  storage?: Storage,
+  nowMs = Date.now(),
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    store?.setItem(`${CLIENT_CACHE_PREFIX}${key}`, JSON.stringify({ savedAt: nowMs, data }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearLiveBrowserCache(storage?: Storage): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (k && k.startsWith(CLIENT_CACHE_PREFIX)) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function estimateAirportGroundTransferHoursRT(
+  originLat?: number,
+  originLng?: number,
+  originIata?: string,
+  destLat?: number,
+  destLng?: number,
+  destIata?: string,
+): number {
+  const originAirport = getAirportByIata(originIata);
+  const destAirport = getAirportByIata(destIata);
+
+  const originOneWayMiles =
+    typeof originLat === 'number' && typeof originLng === 'number' && originAirport
+      ? haversineMiles(originLat, originLng, originAirport.lat, originAirport.lng) * 1.18
+      : typeof originLat === 'number' && typeof originLng === 'number'
+        ? (findNearestAirports(originLat, originLng, 1)[0]?.drivingMiles ?? 20)
+        : 20;
+
+  const destOneWayMiles =
+    typeof destLat === 'number' && typeof destLng === 'number' && destAirport
+      ? haversineMiles(destLat, destLng, destAirport.lat, destAirport.lng) * 1.18
+      : typeof destLat === 'number' && typeof destLng === 'number'
+        ? (findNearestAirports(destLat, destLng, 1)[0]?.drivingMiles ?? 15)
+        : 15;
+
+  // RT driving time between home<->origin airport and dest airport<->hotel (@ ~38 mph blended + 0.5h curb pickup)
+  const drivingHoursRT = ((originOneWayMiles + destOneWayMiles) * 2) / 38;
+  return Number(Math.max(0.6, drivingHoursRT + 0.5).toFixed(1));
+}
+
+export async function fetchLiveRoute(params: {
+  origin: string;
+  destination: string;
+  originCoords?: { lat: number; lng: number; stateCode?: string | null };
+  destCoords?: { lat: number; lng: number; stateCode?: string | null };
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<RouteApiResponse | null> {
+  const origin = params.origin.trim();
+  const destination = params.destination.trim();
+  if (!origin || !destination) return null;
+
+  const nowMs = params.nowMs ?? Date.now();
+  const cacheKey = `route:${origin.toLowerCase()}:${destination.toLowerCase()}`;
+  if (!params.forceRefresh && !params.originCoords && !params.destCoords) {
+    const cached = readClientCache<RouteApiResponse>(cacheKey, params.storage, nowMs);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const q = new URLSearchParams({ origin, destination });
+  if (params.originCoords) {
+    q.set('origin_lat', String(params.originCoords.lat));
+    q.set('origin_lng', String(params.originCoords.lng));
+    if (params.originCoords.stateCode) q.set('origin_state', params.originCoords.stateCode);
+  }
+  if (params.destCoords) {
+    q.set('dest_lat', String(params.destCoords.lat));
+    q.set('dest_lng', String(params.destCoords.lng));
+    if (params.destCoords.stateCode) q.set('dest_state', params.destCoords.stateCode);
+  }
+  if (params.forceRefresh) q.set('refresh', '1');
+
+  try {
+    const resp = await fetchImpl(`/api/route?${q.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as RouteApiResponse;
+      if (json && typeof json.roundTripMiles === 'number') {
+        if (json.source === 'live_route') {
+          writeClientCache(cacheKey, json, params.storage, nowMs);
+        }
+        return json;
+      }
+    }
+  } catch {
+    // Fall back to direct client OSRM/Haversine lookup
+  }
+
+  const direct = await calculateRouteBetweenPlaces({
+    originQuery: origin,
+    destQuery: destination,
+    originCoords: params.originCoords,
+    destCoords: params.destCoords,
+    fetchImpl,
+  });
+  if (!direct) return null;
+
+  const converted: RouteApiResponse = {
+    source: direct.source,
+    cached: false,
+    fetchedAt: new Date(nowMs).toISOString(),
+    origin: {
+      query: direct.origin.query,
+      formattedName: direct.origin.formattedName,
+      city: direct.origin.city,
+      stateCode: direct.origin.stateCode,
+      lat: direct.origin.lat,
+      lng: direct.origin.lng,
+    },
+    destination: {
+      query: direct.destination.query,
+      formattedName: direct.destination.formattedName,
+      city: direct.destination.city,
+      stateCode: direct.destination.stateCode,
+      lat: direct.destination.lat,
+      lng: direct.destination.lng,
+    },
+    oneWayMiles: direct.oneWayMiles,
+    roundTripMiles: direct.roundTripMiles,
+    oneWayDriveHours: direct.oneWayDriveHours,
+    roundTripDriveHours: direct.roundTripDriveHours,
+    originAirportIata: direct.recommendedOriginIata,
+    destAirportIata: direct.recommendedDestIata,
+  };
+  if (converted.source === 'live_route') {
+    writeClientCache(cacheKey, converted, params.storage, nowMs);
+  }
+  return converted;
+}
+
+export async function fetchLiveGas(params: {
+  originState: string | null;
+  destState: string | null;
+  fuelGrade: FuelGrade;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<GasApiResponse> {
+  const nowMs = params.nowMs ?? Date.now();
+  const oState = params.originState?.trim().toUpperCase() ?? '';
+  const dState = params.destState?.trim().toUpperCase() ?? '';
+  const cacheKey = `gas:${oState}:${dState}:${params.fuelGrade}`;
+
+  if (!params.forceRefresh) {
+    const cached = readClientCache<GasApiResponse>(cacheKey, params.storage, nowMs);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const q = new URLSearchParams({
+    origin_state: oState,
+    dest_state: dState,
+    fuel_grade: params.fuelGrade,
+  });
+  if (params.forceRefresh) q.set('refresh', '1');
+
+  try {
+    const resp = await fetchImpl(`/api/gas?${q.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as GasApiResponse;
+      if (json && typeof json.pricePerGallon === 'number') {
+        if (json.source === 'eia_live') {
+          writeClientCache(cacheKey, json, params.storage, nowMs);
+        }
+        return json;
+      }
+    }
+  } catch {
+    // Fall back to regional state baseline
+  }
+
+  const fallback = computeRegionalFallbackGasPrice(
+    params.originState,
+    params.destState,
+    params.fuelGrade,
+  );
+  return {
+    configured: false,
+    source: 'regional_estimate',
+    cached: false,
+    fetchedAt: new Date(nowMs).toISOString(),
+    pricePerGallon: fallback.pricePerGallon,
+    regularPricePerGallon: fallback.regularPricePerGallon,
+    fuelGrade: fallback.fuelGrade,
+    originState: fallback.originState,
+    destState: fallback.destState,
+    provenanceLabel: fallback.provenanceLabel,
+  };
+}
+
+export async function fetchLiveFlights(params: {
+  departureId: string;
+  arrivalId: string;
+  outboundDate: string;
+  returnDate: string;
+  adults: 1 | 2;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<FlightsApiResponse> {
+  const dep = params.departureId.trim().toUpperCase();
+  const arr = params.arrivalId.trim().toUpperCase();
+  const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const nowMs = params.nowMs ?? Date.now();
+  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}`;
+
+  if (!params.forceRefresh) {
+    const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const q = new URLSearchParams({
+    departure_id: dep,
+    arrival_id: arr,
+    outbound_date: params.outboundDate,
+    return_date: params.returnDate,
+    adults: String(adults),
+    currency: 'USD',
+  });
+  if (params.forceRefresh) q.set('refresh', '1');
+
+  try {
+    const resp = await fetchImpl(`/api/flights?${q.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as FlightsApiResponse;
+      if (json.status === 'ok') {
+        writeClientCache(cacheKey, json, params.storage, nowMs);
+      }
+      return json;
+    }
+  } catch {
+    // Graceful fallback when /api/flights is unreachable
+  }
+
+  return {
+    configured: false,
+    status: 'unconfigured',
+    message: 'Live flight proxy unavailable; enter live fare manually or open Google Flights.',
+    fetchedAt: new Date(nowMs).toISOString(),
+    departureId: dep,
+    arrivalId: arr,
+    outboundDate: params.outboundDate,
+    returnDate: params.returnDate,
+    adults,
+    priceInsights: null,
+    budgetItineraries: [],
+    standardItineraries: [],
+  };
+}
+
+export async function fetchLiveHotels(params: {
+  destination: string;
+  checkInDate: string;
+  checkOutDate: string;
+  adults: 1 | 2;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<HotelsApiResponse> {
+  const dest = params.destination.trim();
+  const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const nowMs = params.nowMs ?? Date.now();
+  const cacheKey = `hotels:${dest.toLowerCase()}:${params.checkInDate}:${params.checkOutDate}:${adults}`;
+
+  if (!params.forceRefresh) {
+    const cached = readClientCache<HotelsApiResponse>(cacheKey, params.storage, nowMs);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const q = new URLSearchParams({
+    destination: dest,
+    check_in_date: params.checkInDate,
+    check_out_date: params.checkOutDate,
+    adults: String(adults),
+  });
+  if (params.forceRefresh) q.set('refresh', '1');
+
+  try {
+    const resp = await fetchImpl(`/api/hotels?${q.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as HotelsApiResponse;
+      if (json.status === 'ok') {
+        writeClientCache(cacheKey, json, params.storage, nowMs);
+      }
+      return json;
+    }
+  } catch {
+    // Graceful fallback when /api/hotels is unreachable
+  }
+
+  return {
+    configured: false,
+    status: 'unconfigured',
+    message: 'Live hotel proxy unavailable; enter hotel rate manually or check Hilton.com.',
+    fetchedAt: new Date(nowMs).toISOString(),
+    destination: dest,
+    checkInDate: params.checkInDate,
+    checkOutDate: params.checkOutDate,
+    adults,
+    properties: [],
+  };
+}

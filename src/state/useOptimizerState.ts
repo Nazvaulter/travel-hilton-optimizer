@@ -1,0 +1,472 @@
+import { useEffect, useState } from 'react';
+import { getHiltonBrandById } from '../constants/hilton2026';
+import { DEFAULT_OPTIMIZER_STATE } from '../constants/presets';
+import { getAirlineFeeProfile } from '../data/airlineFees';
+import type {
+  CarrierId,
+  DriveInputs,
+  FlyBudgetInputs,
+  FlyStandardInputs,
+  GlobalAssumptions,
+  HiltonStayInputs,
+  LiveFlightItinerary,
+  LiveHotelProperty,
+  OptimizerResults,
+  OptimizerState,
+  TravelModeId,
+  TravelerCardWallet,
+  TripBasics,
+  YtdStatusInputs,
+} from '../types/optimizer';
+import { formatCpp, formatHours, formatPoints, formatUsd } from '../utils/formatters';
+
+const STORAGE_STATE_KEY = 'hilton_travel_optimizer_2026_v2';
+
+function normalizeTravelers(val: unknown): 1 | 2 {
+  const num = Number(val);
+  if (Number.isFinite(num) && num < 1.5) return 1;
+  return 2;
+}
+
+function mergeWithDefaultState(raw: unknown): OptimizerState {
+  if (!raw || typeof raw !== 'object') {
+    return structuredClone(DEFAULT_OPTIMIZER_STATE);
+  }
+  const candidate = raw as Partial<OptimizerState>;
+  const rawTrip = (candidate.trip ?? {}) as Partial<TripBasics>;
+  const chosen =
+    candidate.chosenMode === 'drive' ||
+    candidate.chosenMode === 'fly_budget' ||
+    candidate.chosenMode === 'fly_standard'
+      ? candidate.chosenMode
+      : null;
+
+  return {
+    version: 2,
+    chosenMode: chosen,
+    wallet: { ...DEFAULT_OPTIMIZER_STATE.wallet, ...(candidate.wallet ?? {}) },
+    trip: {
+      ...DEFAULT_OPTIMIZER_STATE.trip,
+      ...rawTrip,
+      travelers: normalizeTravelers(rawTrip.travelers ?? DEFAULT_OPTIMIZER_STATE.trip.travelers),
+    },
+    assumptions: { ...DEFAULT_OPTIMIZER_STATE.assumptions, ...(candidate.assumptions ?? {}) },
+    drive: { ...DEFAULT_OPTIMIZER_STATE.drive, ...(candidate.drive ?? {}) },
+    flyBudget: { ...DEFAULT_OPTIMIZER_STATE.flyBudget, ...(candidate.flyBudget ?? {}) },
+    flyStandard: { ...DEFAULT_OPTIMIZER_STATE.flyStandard, ...(candidate.flyStandard ?? {}) },
+    hilton: { ...DEFAULT_OPTIMIZER_STATE.hilton, ...(candidate.hilton ?? {}) },
+    ytd: { ...DEFAULT_OPTIMIZER_STATE.ytd, ...(candidate.ytd ?? {}) },
+  };
+}
+
+function loadInitialState(): OptimizerState {
+  try {
+    const raw = localStorage.getItem(STORAGE_STATE_KEY);
+    if (!raw) return structuredClone(DEFAULT_OPTIMIZER_STATE);
+    return mergeWithDefaultState(JSON.parse(raw));
+  } catch {
+    return structuredClone(DEFAULT_OPTIMIZER_STATE);
+  }
+}
+
+function detectQuartersSpanned(startDate: string, endDate: string): 1 | 2 {
+  if (!startDate || !endDate) return 1;
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 1;
+  const startKey = start.getFullYear() * 4 + Math.floor(start.getMonth() / 3);
+  const endKey = end.getFullYear() * 4 + Math.floor(end.getMonth() / 3);
+  return endKey > startKey ? 2 : 1;
+}
+
+export function useOptimizerState() {
+  const [state, setState] = useState<OptimizerState>(loadInitialState);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore quota errors
+    }
+  }, [state]);
+
+  const setChosenMode = (mode: TravelModeId | null) => {
+    setState((prev) => ({
+      ...prev,
+      chosenMode: prev.chosenMode === mode ? null : mode,
+    }));
+  };
+
+  const updateWallet = (patch: Partial<TravelerCardWallet>) => {
+    setState((prev) => {
+      const nextWallet = { ...prev.wallet, ...patch };
+      const nextHilton = { ...prev.hilton };
+
+      if (typeof patch.hiltonHonorsDiamond === 'boolean') {
+        if (patch.hiltonHonorsDiamond) {
+          if (nextHilton.selectedTier !== 'diamond_reserve') {
+            nextHilton.selectedTier = 'diamond';
+          }
+        } else {
+          nextHilton.selectedTier = nextWallet.amexHiltonSurpass ? 'gold' : 'member';
+        }
+      }
+
+      if (typeof patch.amexHiltonSurpass === 'boolean') {
+        nextHilton.hasSurpassCard = patch.amexHiltonSurpass;
+        nextHilton.payWithSurpassCard = patch.amexHiltonSurpass;
+        if (
+          !patch.amexHiltonSurpass &&
+          !nextWallet.hiltonHonorsDiamond &&
+          nextHilton.selectedTier === 'gold'
+        ) {
+          nextHilton.selectedTier = 'member';
+        }
+      }
+
+      return {
+        ...prev,
+        wallet: nextWallet,
+        hilton: nextHilton,
+      };
+    });
+  };
+
+  const updateTrip = (patch: Partial<TripBasics>) => {
+    setState((prev) => {
+      const nextTrip: TripBasics = {
+        ...prev.trip,
+        ...patch,
+        travelers:
+          patch.travelers !== undefined
+            ? normalizeTravelers(patch.travelers)
+            : prev.trip.travelers,
+      };
+      let nextFlyBudget = prev.flyBudget;
+      let nextFlyStandard = prev.flyStandard;
+
+      if (typeof patch.nights === 'number') {
+        const prevDefaultDays = prev.trip.nights + 1;
+        const safeNights = Math.max(1, Math.round(patch.nights));
+        const nextDefaultDays = safeNights + 1;
+        if (prev.flyBudget.airportParkingDays === prevDefaultDays) {
+          nextFlyBudget = { ...prev.flyBudget, airportParkingDays: nextDefaultDays };
+        }
+        if (prev.flyStandard.airportParkingDays === prevDefaultDays) {
+          nextFlyStandard = { ...prev.flyStandard, airportParkingDays: nextDefaultDays };
+        }
+        if (patch.endDate === undefined && /^\d{4}-\d{2}-\d{2}$/.test(nextTrip.startDate)) {
+          const [y, m, d] = nextTrip.startDate.split('-').map(Number);
+          const dt = new Date(Date.UTC(y, m - 1, d + safeNights));
+          nextTrip.endDate = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(
+            2,
+            '0',
+          )}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+        }
+      }
+
+      if (
+        (typeof patch.startDate === 'string' || typeof patch.endDate === 'string') &&
+        patch.quartersSpanned === undefined
+      ) {
+        nextTrip.quartersSpanned = detectQuartersSpanned(nextTrip.startDate, nextTrip.endDate);
+      }
+
+      return {
+        ...prev,
+        trip: nextTrip,
+        flyBudget: nextFlyBudget,
+        flyStandard: nextFlyStandard,
+      };
+    });
+  };
+
+  const updateAssumptions = (patch: Partial<GlobalAssumptions>) => {
+    setState((prev) => ({
+      ...prev,
+      assumptions: { ...prev.assumptions, ...patch },
+    }));
+  };
+
+  const updateDrive = (patch: Partial<DriveInputs>) => {
+    setState((prev) => ({
+      ...prev,
+      drive: { ...prev.drive, ...patch },
+    }));
+  };
+
+  const updateFlyBudget = (patch: Partial<FlyBudgetInputs>) => {
+    setState((prev) => {
+      const next = { ...prev.flyBudget, ...patch };
+      if (patch.carrierId && patch.carrierId !== prev.flyBudget.carrierId) {
+        const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
+        next.carrierLabel = prof.name;
+        next.useCarrierDefaultBags = true;
+        next.roundTripCarryOnFeePerPerson = prof.carryOnIncludedBasic
+          ? 0
+          : prof.carryOnFeeRoundTripUsd;
+        next.roundTripCheckedBagFeePerPerson = prof.firstCheckedBagFeeRoundTripUsd;
+        next.roundTripSeatFeePerPerson = prof.basicSeatSelectionFeeRoundTripUsd;
+      }
+      return {
+        ...prev,
+        flyBudget: next,
+      };
+    });
+  };
+
+  const updateFlyStandard = (patch: Partial<FlyStandardInputs>) => {
+    setState((prev) => {
+      const next = { ...prev.flyStandard, ...patch };
+      if (patch.carrierId && patch.carrierId !== prev.flyStandard.carrierId) {
+        const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
+        next.carrierLabel = prof.name;
+        next.useCarrierDefaultBags = true;
+        next.roundTripCheckedBagFeePerPerson = prof.firstCheckedBagFeeRoundTripUsd;
+      }
+      return {
+        ...prev,
+        flyStandard: next,
+      };
+    });
+  };
+
+  const applyLiveFlightItinerary = (
+    bucket: 'budget' | 'standard',
+    itinerary: LiveFlightItinerary,
+  ) => {
+    const prof = getAirlineFeeProfile(itinerary.carrierId);
+    if (bucket === 'budget') {
+      updateFlyBudget({
+        carrierId: itinerary.carrierId,
+        carrierLabel: itinerary.airlineName,
+        flightNumbersLabel: itinerary.flightNumbers.join(' / ') || undefined,
+        stopsLabel: itinerary.stopsLabel,
+        fareSource: 'live_serpapi',
+        priceInsightLevel: itinerary.priceLevel ?? null,
+        selectedItineraryId: itinerary.id,
+        useCarrierDefaultBags: true,
+        roundTripFarePerPerson: itinerary.farePerPersonUsd,
+        roundTripCarryOnFeePerPerson: prof.carryOnIncludedBasic
+          ? 0
+          : prof.carryOnFeeRoundTripUsd,
+        roundTripCheckedBagFeePerPerson: prof.firstCheckedBagFeeRoundTripUsd,
+        roundTripSeatFeePerPerson: prof.basicSeatSelectionFeeRoundTripUsd,
+        flightHoursRT: itinerary.roundTripAirHours,
+        layoverHoursRT: itinerary.roundTripLayoverHours,
+      });
+    } else {
+      updateFlyStandard({
+        carrierId: itinerary.carrierId,
+        carrierLabel: itinerary.airlineName,
+        flightNumbersLabel: itinerary.flightNumbers.join(' / ') || undefined,
+        stopsLabel: itinerary.stopsLabel,
+        fareSource: 'live_serpapi',
+        priceInsightLevel: itinerary.priceLevel ?? null,
+        selectedItineraryId: itinerary.id,
+        useCarrierDefaultBags: true,
+        roundTripFarePerPerson: itinerary.farePerPersonUsd,
+        roundTripCheckedBagFeePerPerson: prof.firstCheckedBagFeeRoundTripUsd,
+        flightHoursRT: itinerary.roundTripAirHours,
+        connectionHoursRT: itinerary.roundTripLayoverHours,
+      });
+    }
+  };
+
+  const applyLiveHotelProperty = (property: LiveHotelProperty) => {
+    const brand = getHiltonBrandById(property.brandId);
+    setState((prev) => ({
+      ...prev,
+      hilton: {
+        ...prev.hilton,
+        brandId: brand.id,
+        selectedPropertyName: property.name,
+        rateSource: 'live_serpapi',
+        nightlyCashRate: property.nightlyRateUsd,
+        dailyFnbValuePerPerson: brand.defaultUsFnbCreditPerPerson,
+        fnbEnabled: prev.hilton.isOutsideUsBreakfast
+          ? true
+          : brand.defaultUsFnbCreditPerPerson > 0,
+      },
+    }));
+  };
+
+  const updateHilton = (patch: Partial<HiltonStayInputs>) => {
+    setState((prev) => {
+      const nextHilton = { ...prev.hilton, ...patch };
+      const nextWallet = { ...prev.wallet };
+
+      if (typeof patch.brandId === 'string' && patch.brandId !== prev.hilton.brandId) {
+        const brand = getHiltonBrandById(patch.brandId);
+        nextHilton.dailyFnbValuePerPerson = brand.defaultUsFnbCreditPerPerson;
+        if (!nextHilton.isOutsideUsBreakfast) {
+          nextHilton.fnbEnabled = brand.defaultUsFnbCreditPerPerson > 0;
+        }
+      }
+      if (typeof patch.hasSurpassCard === 'boolean') {
+        nextWallet.amexHiltonSurpass = patch.hasSurpassCard;
+        if (patch.hasSurpassCard) nextHilton.payWithSurpassCard = true;
+      }
+      if (typeof patch.selectedTier === 'string') {
+        nextWallet.hiltonHonorsDiamond =
+          patch.selectedTier === 'diamond' || patch.selectedTier === 'diamond_reserve';
+      }
+
+      return {
+        ...prev,
+        wallet: nextWallet,
+        hilton: nextHilton,
+      };
+    });
+  };
+
+  const updateYtd = (patch: Partial<YtdStatusInputs>) => {
+    setState((prev) => ({
+      ...prev,
+      ytd: { ...prev.ytd, ...patch },
+    }));
+  };
+
+  const resetToDefaults = () => {
+    setState(structuredClone(DEFAULT_OPTIMIZER_STATE));
+  };
+
+  const importStateFromJson = (jsonText: string): { ok: boolean; message: string } => {
+    try {
+      const parsed = JSON.parse(jsonText);
+      if (!parsed || typeof parsed !== 'object' || !('trip' in parsed) || !('hilton' in parsed)) {
+        return {
+          ok: false,
+          message: 'Invalid JSON file: expected trip and hilton configuration fields.',
+        };
+      }
+      setState(mergeWithDefaultState(parsed));
+      return { ok: true, message: 'Imported trip state successfully.' };
+    } catch {
+      return { ok: false, message: 'Could not parse JSON file.' };
+    }
+  };
+
+  return {
+    state,
+    setChosenMode,
+    updateWallet,
+    updateTrip,
+    updateAssumptions,
+    updateDrive,
+    updateFlyBudget,
+    updateFlyStandard,
+    applyLiveFlightItinerary,
+    applyLiveHotelProperty,
+    updateHilton,
+    updateYtd,
+    resetToDefaults,
+    importStateFromJson,
+  };
+}
+
+export function buildCsvExport(state: OptimizerState, results: OptimizerResults): string {
+  const rows: string[][] = [
+    ['Metric', 'Drive', 'Fly Budget', 'Fly Standard'],
+    [
+      'Route / Carrier',
+      results.columns.drive.carrierSummaryLabel,
+      results.columns.fly_budget.carrierSummaryLabel,
+      results.columns.fly_standard.carrierSummaryLabel,
+    ],
+    [
+      'Personal Selection',
+      state.chosenMode === 'drive' ? 'Chosen' : 'Not Selected',
+      state.chosenMode === 'fly_budget' ? 'Chosen' : 'Not Selected',
+      state.chosenMode === 'fly_standard' ? 'Chosen' : 'Not Selected',
+    ],
+    [
+      'Transport Subtotal (USD)',
+      results.columns.drive.transportSubtotalUsd.toFixed(2),
+      results.columns.fly_budget.transportSubtotalUsd.toFixed(2),
+      results.columns.fly_standard.transportSubtotalUsd.toFixed(2),
+    ],
+    [
+      'Hotel Gross Cash (USD)',
+      results.columns.drive.hotelGrossCashUsd.toFixed(2),
+      results.columns.fly_budget.hotelGrossCashUsd.toFixed(2),
+      results.columns.fly_standard.hotelGrossCashUsd.toFixed(2),
+    ],
+    [
+      'Gross Cash Out-of-Pocket (USD)',
+      results.columns.drive.grossCashOutOfPocketUsd.toFixed(2),
+      results.columns.fly_budget.grossCashOutOfPocketUsd.toFixed(2),
+      results.columns.fly_standard.grossCashOutOfPocketUsd.toFixed(2),
+    ],
+    [
+      'Surpass & F&B Credits Applied (USD)',
+      (
+        results.columns.drive.surpassCreditAppliedUsd +
+        results.columns.drive.fnbCashOffsetAppliedUsd
+      ).toFixed(2),
+      (
+        results.columns.fly_budget.surpassCreditAppliedUsd +
+        results.columns.fly_budget.fnbCashOffsetAppliedUsd
+      ).toFixed(2),
+      (
+        results.columns.fly_standard.surpassCreditAppliedUsd +
+        results.columns.fly_standard.fnbCashOffsetAppliedUsd
+      ).toFixed(2),
+    ],
+    [
+      'Post-Credit Cash Out-of-Pocket (USD)',
+      results.columns.drive.postCreditCashOutOfPocketUsd.toFixed(2),
+      results.columns.fly_budget.postCreditCashOutOfPocketUsd.toFixed(2),
+      results.columns.fly_standard.postCreditCashOutOfPocketUsd.toFixed(2),
+    ],
+    [
+      'Points Earned',
+      String(results.columns.drive.totalPointsEarned),
+      String(results.columns.fly_budget.totalPointsEarned),
+      String(results.columns.fly_standard.totalPointsEarned),
+    ],
+    [
+      'Points Earned Value (USD)',
+      results.columns.drive.totalPointsEarnedValueUsd.toFixed(2),
+      results.columns.fly_budget.totalPointsEarnedValueUsd.toFixed(2),
+      results.columns.fly_standard.totalPointsEarnedValueUsd.toFixed(2),
+    ],
+    [
+      'Net Effective Cost (USD)',
+      results.columns.drive.netEffectiveCostUsd.toFixed(2),
+      results.columns.fly_budget.netEffectiveCostUsd.toFixed(2),
+      results.columns.fly_standard.netEffectiveCostUsd.toFixed(2),
+    ],
+    [
+      'Door-to-Door Travel Hours',
+      results.columns.drive.totalTravelHours.toFixed(2),
+      results.columns.fly_budget.totalTravelHours.toFixed(2),
+      results.columns.fly_standard.totalTravelHours.toFixed(2),
+    ],
+  ];
+
+  return rows
+    .map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+}
+
+export function buildTextSummary(state: OptimizerState, results: OptimizerResults): string {
+  const hotel = results.hotel;
+  const chosenLabel = state.chosenMode ? results.columns[state.chosenMode].label : 'None selected';
+
+  const lines = [
+    `=== ${state.trip.tripName} (${state.trip.origin} -> ${state.trip.destination}) ===`,
+    `Party: ${state.trip.travelers} traveler(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`,
+    `Traveler Selection: ${chosenLabel}`,
+    `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`,
+    `Lodging Mode: ${state.hilton.bookingMode === 'points' ? 'All-Points Award' : 'Cash Stay'} (Cash Net ${formatUsd(hotel.cashStay.netEffectiveHotelCostUsd, 2)} vs Points Net ${formatUsd(hotel.pointsStay.netEffectiveHotelCostUsd, 2)})`,
+    '',
+    '--- Side-by-Side Comparison ---',
+    ...results.columnOrder.map(
+      (col) =>
+        `${col.label} (${col.carrierSummaryLabel}): Gross Cash ${formatUsd(col.grossCashOutOfPocketUsd, 2)} | Post-Credit Cash ${formatUsd(col.postCreditCashOutOfPocketUsd, 2)} | Net Effective ${formatUsd(col.netEffectiveCostUsd, 2)} | ${formatPoints(col.totalPointsEarned)} | ${formatHours(col.totalTravelHours)}`,
+    ),
+  ];
+
+  return lines.join('\n');
+}
