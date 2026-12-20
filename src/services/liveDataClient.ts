@@ -259,16 +259,28 @@ export async function fetchLiveFlights(params: {
   outboundDate: string;
   returnDate: string;
   adults: 1 | 2;
+  travelClass?: number;
   forceRefresh?: boolean;
   fetchImpl?: typeof fetch;
   storage?: Storage;
   nowMs?: number;
 }): Promise<FlightsApiResponse> {
-  const dep = params.departureId.trim().toUpperCase();
-  const arr = params.arrivalId.trim().toUpperCase();
+  const normalizeList = (raw: string) =>
+    Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => /^[A-Z]{3}$/.test(c)),
+      ),
+    ).join(',');
+
+  const dep = normalizeList(params.departureId);
+  const arr = normalizeList(params.arrivalId);
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const travelClass = params.travelClass ?? 1;
   const nowMs = params.nowMs ?? Date.now();
-  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}`;
+  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}`;
 
   if (!params.forceRefresh) {
     const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
@@ -282,6 +294,7 @@ export async function fetchLiveFlights(params: {
     outbound_date: params.outboundDate,
     return_date: params.returnDate,
     adults: String(adults),
+    travel_class: String(travelClass),
     currency: 'USD',
   });
   if (params.forceRefresh) q.set('refresh', '1');
@@ -311,9 +324,11 @@ export async function fetchLiveFlights(params: {
     outboundDate: params.outboundDate,
     returnDate: params.returnDate,
     adults,
+    travelClass,
     priceInsights: null,
     budgetItineraries: [],
     standardItineraries: [],
+    allItineraries: [],
   };
 }
 

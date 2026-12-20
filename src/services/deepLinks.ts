@@ -1,3 +1,4 @@
+import { getDefaultTripDates } from '../constants/presets';
 import type { BookingMode } from '../types/optimizer';
 
 function isIsoDate(val: string): boolean {
@@ -19,7 +20,8 @@ export function resolveEffectiveTripDates(
   nights: number,
 ): { arrivalDate: string; departureDate: string } {
   const safeNights = Math.max(1, Math.round(Number.isFinite(nights) ? nights : 1));
-  const arrivalDate = isIsoDate(startDate) ? startDate.trim() : '2026-07-16';
+  const dynamicDefaults = getDefaultTripDates(new Date(), safeNights);
+  const arrivalDate = isIsoDate(startDate) ? startDate.trim() : dynamicDefaults.startDate;
   const departureDate =
     isIsoDate(endDate) && endDate.trim() > arrivalDate
       ? endDate.trim()

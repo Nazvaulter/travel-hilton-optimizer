@@ -136,6 +136,108 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(fetchCount).toBe(2);
   });
 
+  it('supports comma-separated multi-airport departure_id and arrival_id in a single SerpApi call and caches by class', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          best_flights: [
+            {
+              price: 520,
+              total_duration: 195,
+              flights: [
+                {
+                  airline: 'American',
+                  flight_number: 'AA 101',
+                  duration: 95,
+                  departure_airport: { id: 'SAV' },
+                  arrival_airport: { id: 'CLT' },
+                },
+                {
+                  airline: 'American',
+                  flight_number: 'AA 202',
+                  duration: 55,
+                  departure_airport: { id: 'CLT' },
+                  arrival_airport: { id: 'ABE' },
+                },
+              ],
+            },
+          ],
+          other_flights: [
+            {
+              price: 380,
+              total_duration: 120,
+              flights: [
+                {
+                  airline: 'Frontier',
+                  flight_number: 'F9 404',
+                  duration: 120,
+                  departure_airport: { id: 'SAV' },
+                  arrival_airport: { id: 'PHL' },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await queryFlightsProxy({
+      departureId: 'hhh, sav, chs',
+      arrivalId: 'abe, ttn, phl',
+      outboundDate: '2026-07-16',
+      returnDate: '2026-07-20',
+      adults: 2,
+      travelClass: 1,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 2_000_000,
+    });
+
+    expect(requestedUrls).toHaveLength(1);
+    expect(requestedUrls[0]).toContain('departure_id=HHH%2CSAV%2CCHS');
+    expect(requestedUrls[0]).toContain('arrival_id=ABE%2CTTN%2CPHL');
+    expect(requestedUrls[0]).toContain('travel_class=1');
+    expect(res.departureId).toBe('HHH,SAV,CHS');
+    expect(res.arrivalId).toBe('ABE,TTN,PHL');
+    expect(res.allItineraries).toHaveLength(2);
+    expect(res.allItineraries?.[0].departureAirportId).toBe('SAV');
+    expect(res.allItineraries?.[0].arrivalAirportId).toBe('ABE');
+    expect(res.allItineraries?.[1].departureAirportId).toBe('SAV');
+    expect(res.allItineraries?.[1].arrivalAirportId).toBe('PHL');
+
+    // Same airports/dates/travelers/class hits cache
+    const cached = await queryFlightsProxy({
+      departureId: 'HHH,SAV,CHS',
+      arrivalId: 'ABE,TTN,PHL',
+      outboundDate: '2026-07-16',
+      returnDate: '2026-07-20',
+      adults: 2,
+      travelClass: 1,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 2_060_000,
+    });
+    expect(requestedUrls).toHaveLength(1);
+    expect(cached.cached).toBe(true);
+
+    // Different travelClass uses distinct cache key
+    await queryFlightsProxy({
+      departureId: 'HHH,SAV,CHS',
+      arrivalId: 'ABE,TTN,PHL',
+      outboundDate: '2026-07-16',
+      returnDate: '2026-07-20',
+      adults: 2,
+      travelClass: 3,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 2_060_000,
+    });
+    expect(requestedUrls).toHaveLength(2);
+  });
+
   it('filters Google Hotels results to Hilton properties and auto-detects 10x vs 5x 2026 earn tiers', async () => {
     const mockFetch: typeof fetch = async () =>
       new Response(

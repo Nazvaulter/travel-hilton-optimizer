@@ -212,6 +212,8 @@ export interface LiveFlightItinerary {
   carrierId: CarrierId;
   airlineName: string;
   flightNumbers: string[];
+  departureAirportId?: string;
+  arrivalAirportId?: string;
   stops: number;
   stopsLabel: string;
   oneWayDurationMinutes: number;
@@ -237,6 +239,7 @@ export interface FlightsApiResponse {
   outboundDate: string;
   returnDate: string;
   adults: 1 | 2;
+  travelClass?: number;
   priceInsights: {
     lowestPriceTotalUsd?: number;
     priceLevel?: PriceInsightLevel | null;
@@ -244,6 +247,7 @@ export interface FlightsApiResponse {
   } | null;
   budgetItineraries: LiveFlightItinerary[];
   standardItineraries: LiveFlightItinerary[];
+  allItineraries?: LiveFlightItinerary[];
 }
 
 export interface LiveHotelProperty {

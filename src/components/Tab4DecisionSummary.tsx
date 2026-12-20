@@ -14,6 +14,7 @@ import {
   formatPoints,
   formatUsd,
 } from '../utils/formatters';
+import { buildTimeTradeoffRow, findLowestNetColumn } from '../utils/timeContext';
 
 interface Tab4DecisionSummaryProps {
   state: OptimizerState;
@@ -211,6 +212,44 @@ export function Tab4DecisionSummary({
             (Fly Standard).
           </li>
         </ol>
+      </section>
+
+      {/* Compact Time Trade-Off Card */}
+      <section className="paper-panel" aria-label="Time Trade-Off Summary">
+        <div className="time-tradeoff-head">
+          <span className="section-eyebrow" style={{ marginBottom: 0 }}>
+            Time Trade-Off (vs. Lowest Net Cost)
+          </span>
+          <span className="field-hint tabular-nums">
+            Benchmarked against a {state.trip.nights}-night stay ({state.trip.nights * 24} hrs)
+          </span>
+        </div>
+
+        <div className="time-tradeoff-list tabular-nums">
+          {(() => {
+            const lowestNetCol = findLowestNetColumn(results.columnOrder);
+            return results.columnOrder.map((col) => {
+              const row = buildTimeTradeoffRow(col, lowestNetCol, driveCol, state.trip.nights);
+              return (
+                <div key={row.mode} className="time-tradeoff-row">
+                  <div className="time-tradeoff-mode">
+                    <strong>{row.label}</strong>
+                    <span className="time-tradeoff-hours">
+                      {row.roundTripLabel} RT ({row.eachWayLabel}) · {row.stayShareLabel}
+                    </span>
+                  </div>
+                  <div
+                    className={`time-tradeoff-desc ${
+                      row.isLowestNet ? 'text-savings' : ''
+                    }`}
+                  >
+                    {row.plainEnglishTradeoff}
+                  </div>
+                </div>
+              );
+            });
+          })()}
+        </div>
       </section>
 
       {/* Clean NYT Side-by-Side Table */}

@@ -22,11 +22,15 @@ import type {
   TravelModeId,
 } from '../types/optimizer';
 import {
-  formatCostPerHourSaved,
   formatHours,
   formatPoints,
   formatUsd,
 } from '../utils/formatters';
+import {
+  findLowestNetColumn,
+  formatCompactTradeoffLabel,
+  formatEachWayHours,
+} from '../utils/timeContext';
 import { NumericInput } from './NumericInput';
 
 interface Tab2CostEngineProps {
@@ -407,16 +411,25 @@ export function Tab2CostEngine({
             </tr>
             <tr>
               <td className="matrix-metric-label">Door-to-Door Time</td>
-              {columnOrder.map((col) => (
-                <td key={col.mode} className="matrix-num">
-                  <div>{formatHours(col.totalTravelHours)}</div>
-                  {col.mode !== 'drive' ? (
-                    <div className="matrix-sub-note">
-                      {formatCostPerHourSaved(col.costPerHourSavedVsDrive)}
-                    </div>
-                  ) : null}
-                </td>
-              ))}
+              {columnOrder.map((col) => {
+                const lowestNetCol = findLowestNetColumn(columnOrder);
+                const compactTradeoff = formatCompactTradeoffLabel(col, lowestNetCol, driveCol);
+                return (
+                  <td key={col.mode} className="matrix-num">
+                    <div>{formatHours(col.totalTravelHours)}</div>
+                    <div className="matrix-sub-note">{formatEachWayHours(col.totalTravelHours)}</div>
+                    {compactTradeoff ? (
+                      <div
+                        className={`matrix-sub-note ${
+                          compactTradeoff === 'Cheaper & faster' ? 'text-savings' : ''
+                        }`}
+                      >
+                        {compactTradeoff}
+                      </div>
+                    ) : null}
+                  </td>
+                );
+              })}
             </tr>
             <tr>
               <td className="matrix-metric-label">Bags / Parking</td>

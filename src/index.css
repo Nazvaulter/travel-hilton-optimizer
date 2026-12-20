@@ -1312,6 +1312,207 @@ select {
   background-color: var(--bg-paper);
 }
 
+/* Concise Top Airport Pairs Ranker (Tab 1) */
+.pair-ranker {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--rule-editorial);
+  border-bottom: 1px solid var(--rule-hairline);
+  padding: 0.7rem 0 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.pair-ranker-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.pair-ranker-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 0.2rem 0.6rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pair-ranker-eyebrow {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-primary);
+}
+
+.pair-ranker-note {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.pair-ranker-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.pair-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--rule-hairline);
+  border-left: 3px solid transparent;
+  background-color: var(--bg-canvas);
+  transition: background-color 0.12s ease;
+}
+
+.pair-row:hover {
+  background-color: var(--bg-paper);
+}
+
+.pair-row.active {
+  border-left-color: var(--hilton-navy);
+  background-color: var(--hilton-navy-tint);
+}
+
+.pair-row-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.55rem 0.65rem;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  touch-action: manipulation;
+}
+
+.pair-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-width: 0;
+}
+
+.pair-row-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.45rem;
+}
+
+.pair-route {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.pair-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--hilton-navy);
+  border: 1px solid var(--hilton-navy);
+  padding: 0.04rem 0.32rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pair-drive-tag {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.pair-row-sub {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pair-row-metrics {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  gap: 0.08rem;
+}
+
+.pair-total {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.pair-time {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.pair-row-action {
+  display: flex;
+  align-items: center;
+  padding-right: 0.65rem;
+  flex-shrink: 0;
+}
+
+.pair-check-btn {
+  padding: 0.32rem 0.65rem;
+  min-height: 32px;
+  border: 1px solid var(--hilton-navy);
+  background-color: var(--bg-canvas);
+  color: var(--hilton-navy);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pair-check-btn:hover:not(:disabled) {
+  background-color: var(--hilton-navy);
+  color: #ffffff;
+}
+
+.pair-check-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pair-unpriced-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.pair-ranker-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  flex-wrap: wrap;
+  padding-top: 0.1rem;
+}
+
+.pair-ranker-foot-note {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
 .external-rate-link {
   display: inline-block;
   color: var(--hilton-navy);
@@ -1358,6 +1559,56 @@ select {
 
 .takeaway-deck li {
   line-height: 1.5;
+}
+
+/* Tab 4 Compact Time Trade-Off Card */
+.time-tradeoff-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--rule-hairline);
+}
+
+.time-tradeoff-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.time-tradeoff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--rule-hairline);
+}
+
+.time-tradeoff-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0.1rem;
+}
+
+.time-tradeoff-mode {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  color: var(--ink-primary);
+}
+
+.time-tradeoff-hours {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.time-tradeoff-desc {
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+  line-height: 1.4;
 }
 
 /* Subtle Editorial PWA Install Banner */

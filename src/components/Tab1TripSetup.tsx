@@ -18,15 +18,24 @@ import type {
   FlyStandardInputs,
   FuelGrade,
   GlobalAssumptions,
+  LiveFlightItinerary,
   OptimizerState,
   TravelerCardWallet,
   TripBasics,
 } from '../types/optimizer';
+import { rankAirportPairs, type RankedAirportPair } from '../utils/airportPairRanker';
 import { formatCpp, formatUsd } from '../utils/formatters';
 import { NumericInput } from './NumericInput';
 
 interface Tab1TripSetupProps {
   state: OptimizerState;
+  pairRankItineraries: LiveFlightItinerary[];
+  pairRankLoading: boolean;
+  pairRankConfigured: boolean;
+  checkingPairKeys: string[];
+  checkedEmptyPairs: string[];
+  onCheckAirportPair: (originIata: string, destIata: string) => Promise<void>;
+  onApplyFlightItinerary: (bucket: 'budget' | 'standard', itinerary: LiveFlightItinerary) => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
@@ -46,6 +55,13 @@ const CPP_QUICK_VALUES = [
 
 export function Tab1TripSetup({
   state,
+  pairRankItineraries,
+  pairRankLoading,
+  pairRankConfigured,
+  checkingPairKeys,
+  checkedEmptyPairs,
+  onCheckAirportPair,
+  onApplyFlightItinerary,
   onUpdateTrip,
   onUpdateWallet,
   onUpdateAssumptions,
@@ -56,6 +72,7 @@ export function Tab1TripSetup({
   onRefreshLive,
 }: Tab1TripSetupProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAllPairs, setShowAllPairs] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [isRouting, setIsRouting] = useState(false);
   const [isRefreshingGas, setIsRefreshingGas] = useState(false);
@@ -132,6 +149,32 @@ export function Tab1TripSetup({
     destNearestAirports.some((item) => item.airport.iata === trip.destAirportIata)
       ? trip.destAirportIata
       : (destNearestAirports[0]?.airport.iata ?? '');
+
+  const pairRankResult = useMemo(
+    () =>
+      rankAirportPairs({
+        originMatches: originNearestAirports.slice(0, 3),
+        destMatches: destNearestAirports.slice(0, 3),
+        itineraries: pairRankItineraries,
+        state,
+      }),
+    [originNearestAirports, destNearestAirports, pairRankItineraries, state],
+  );
+
+  const visiblePairRows = showAllPairs ? pairRankResult.allRows : pairRankResult.topRows;
+
+  const handleSelectRankedPair = (row: RankedAirportPair) => {
+    onUpdateTrip({
+      originAirportIata: row.originIata,
+      destAirportIata: row.destIata,
+    });
+    syncAirportTransferHours(row.originIata, row.destIata);
+    if (row.bestItinerary) {
+      const bucket =
+        row.bestItinerary.isUlcc || row.bestItinerary.isBasicEconomy ? 'budget' : 'standard';
+      onApplyFlightItinerary(bucket, row.bestItinerary);
+    }
+  };
 
   const routeProvenanceText = useMemo(() => {
     if (trip.routeMeasureSource === 'live_route') {
@@ -483,6 +526,132 @@ export function Tab1TripSetup({
               </select>
             </div>
           </div>
+
+          {pairRankResult.allRows.length > 0 ? (
+            <div className="pair-ranker" id="top-airport-pairs">
+              <div className="pair-ranker-head">
+                <div className="pair-ranker-title-wrap">
+                  <span className="pair-ranker-eyebrow">Top Airport Pairs</span>
+                  <span className="pair-ranker-note">
+                    Est. total = RT fare + wallet bags/seats + extra airport drive
+                  </span>
+                </div>
+                <span className="provenance-tag tabular-nums">
+                  {pairRankLoading
+                    ? 'Checking 3x3 pairs...'
+                    : pairRankResult.pricedPairCount > 0
+                      ? `${pairRankResult.pricedPairCount}/${pairRankResult.allRows.length} priced`
+                      : pairRankConfigured
+                        ? 'No fares returned'
+                        : 'Manual mode'}
+                </span>
+              </div>
+
+              <div className="pair-ranker-list" role="list">
+                {visiblePairRows.map((row) => {
+                  const isSelected =
+                    activeOriginIata === row.originIata && activeDestIata === row.destIata;
+                  const isChecking = checkingPairKeys.includes(row.pairKey);
+                  const wasCheckedEmpty = checkedEmptyPairs.includes(row.pairKey);
+                  const showDistinctDriveTag =
+                    !row.winnerBadge ||
+                    (row.winnerBadge !== 'Closest' && row.extraDriveTag !== row.winnerBadge);
+
+                  return (
+                    <div
+                      key={row.pairKey}
+                      role="listitem"
+                      className={`pair-row ${isSelected ? 'active' : ''}`}
+                    >
+                      <button
+                        id={`pair-row-${row.originIata}-${row.destIata}`}
+                        type="button"
+                        className="pair-row-select"
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectRankedPair(row)}
+                      >
+                        <span className="pair-row-main">
+                          <span className="pair-row-top">
+                            <strong className="pair-route tabular-nums">
+                              {row.originIata} -&gt; {row.destIata}
+                            </strong>
+                            {row.winnerBadge ? (
+                              <span className="pair-tag">{row.winnerBadge}</span>
+                            ) : null}
+                            {showDistinctDriveTag ? (
+                              <span className="pair-drive-tag tabular-nums">
+                                {row.extraDriveTag}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="pair-row-sub">
+                            {row.airlineStopsLabel
+                              ? row.airlineStopsLabel
+                              : wasCheckedEmpty
+                                ? 'No live fares returned'
+                                : pairRankConfigured
+                                  ? 'Not in top 3x3 results'
+                                  : 'Set SERPAPI_KEY for live pair fares'}
+                          </span>
+                        </span>
+
+                        {row.estDoorToDoorTotalUsd !== null ? (
+                          <span className="pair-row-metrics tabular-nums">
+                            <strong className="pair-total">
+                              {formatUsd(row.estDoorToDoorTotalUsd)}
+                            </strong>
+                            <span className="pair-time">{row.eachWayTimeLabel}</span>
+                          </span>
+                        ) : null}
+                      </button>
+
+                      {row.estDoorToDoorTotalUsd === null ? (
+                        <div className="pair-row-action">
+                          {pairRankConfigured && !wasCheckedEmpty ? (
+                            <button
+                              id={`btn-check-pair-${row.originIata}-${row.destIata}`}
+                              type="button"
+                              className="pair-check-btn"
+                              disabled={isChecking}
+                              onClick={() => void onCheckAirportPair(row.originIata, row.destIata)}
+                            >
+                              {isChecking ? 'Checking...' : 'Check'}
+                            </button>
+                          ) : (
+                            <span className="pair-unpriced-label">
+                              {wasCheckedEmpty ? 'No fares' : 'Manual'}
+                            </span>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {pairRankResult.allRows.length > pairRankResult.topRows.length ? (
+                <div className="pair-ranker-foot">
+                  <button
+                    id="btn-toggle-all-pairs"
+                    type="button"
+                    className="btn-link"
+                    style={{ fontSize: '0.8125rem' }}
+                    aria-expanded={showAllPairs}
+                    onClick={() => setShowAllPairs((prev) => !prev)}
+                  >
+                    {showAllPairs
+                      ? `Show top ${pairRankResult.topRows.length} pairs`
+                      : `Show all pairs (${pairRankResult.allRows.length})`}
+                  </button>
+                  {pairRankResult.missingPairCount > 0 && pairRankConfigured && !showAllPairs ? (
+                    <span className="pair-ranker-foot-note">
+                      Tap a row to select both airports; expand to check unlisted pairs
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="field">
             <span className="field-label">

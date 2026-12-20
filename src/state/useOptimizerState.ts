@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { getHiltonBrandById } from '../constants/hilton2026';
-import { DEFAULT_OPTIMIZER_STATE } from '../constants/presets';
+import {
+  createDefaultOptimizerState,
+  formatIsoDateUtc,
+  getDefaultTripDates,
+} from '../constants/presets';
 import { getAirlineFeeProfile } from '../data/airlineFees';
 import type {
   CarrierId,
@@ -29,8 +33,9 @@ function normalizeTravelers(val: unknown): 1 | 2 {
 }
 
 function mergeWithDefaultState(raw: unknown): OptimizerState {
+  const defaults = createDefaultOptimizerState();
   if (!raw || typeof raw !== 'object') {
-    return structuredClone(DEFAULT_OPTIMIZER_STATE);
+    return defaults;
   }
   const candidate = raw as Partial<OptimizerState>;
   const rawTrip = (candidate.trip ?? {}) as Partial<TripBasics>;
@@ -41,31 +46,42 @@ function mergeWithDefaultState(raw: unknown): OptimizerState {
       ? candidate.chosenMode
       : null;
 
+  const mergedTrip: TripBasics = {
+    ...defaults.trip,
+    ...rawTrip,
+    travelers: normalizeTravelers(rawTrip.travelers ?? defaults.trip.travelers),
+  };
+
+  // Auto-roll stale past dates (e.g. from older localStorage snapshots) to today + 30 days
+  const todayIso = formatIsoDateUtc(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(mergedTrip.startDate) || mergedTrip.startDate < todayIso) {
+    const rolled = getDefaultTripDates(new Date(), mergedTrip.nights);
+    mergedTrip.startDate = rolled.startDate;
+    mergedTrip.endDate = rolled.endDate;
+    mergedTrip.quartersSpanned = rolled.quartersSpanned;
+  }
+
   return {
     version: 2,
     chosenMode: chosen,
-    wallet: { ...DEFAULT_OPTIMIZER_STATE.wallet, ...(candidate.wallet ?? {}) },
-    trip: {
-      ...DEFAULT_OPTIMIZER_STATE.trip,
-      ...rawTrip,
-      travelers: normalizeTravelers(rawTrip.travelers ?? DEFAULT_OPTIMIZER_STATE.trip.travelers),
-    },
-    assumptions: { ...DEFAULT_OPTIMIZER_STATE.assumptions, ...(candidate.assumptions ?? {}) },
-    drive: { ...DEFAULT_OPTIMIZER_STATE.drive, ...(candidate.drive ?? {}) },
-    flyBudget: { ...DEFAULT_OPTIMIZER_STATE.flyBudget, ...(candidate.flyBudget ?? {}) },
-    flyStandard: { ...DEFAULT_OPTIMIZER_STATE.flyStandard, ...(candidate.flyStandard ?? {}) },
-    hilton: { ...DEFAULT_OPTIMIZER_STATE.hilton, ...(candidate.hilton ?? {}) },
-    ytd: { ...DEFAULT_OPTIMIZER_STATE.ytd, ...(candidate.ytd ?? {}) },
+    wallet: { ...defaults.wallet, ...(candidate.wallet ?? {}) },
+    trip: mergedTrip,
+    assumptions: { ...defaults.assumptions, ...(candidate.assumptions ?? {}) },
+    drive: { ...defaults.drive, ...(candidate.drive ?? {}) },
+    flyBudget: { ...defaults.flyBudget, ...(candidate.flyBudget ?? {}) },
+    flyStandard: { ...defaults.flyStandard, ...(candidate.flyStandard ?? {}) },
+    hilton: { ...defaults.hilton, ...(candidate.hilton ?? {}) },
+    ytd: { ...defaults.ytd, ...(candidate.ytd ?? {}) },
   };
 }
 
 function loadInitialState(): OptimizerState {
   try {
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
-    if (!raw) return structuredClone(DEFAULT_OPTIMIZER_STATE);
+    if (!raw) return createDefaultOptimizerState();
     return mergeWithDefaultState(JSON.parse(raw));
   } catch {
-    return structuredClone(DEFAULT_OPTIMIZER_STATE);
+    return createDefaultOptimizerState();
   }
 }
 
@@ -328,7 +344,7 @@ export function useOptimizerState() {
   };
 
   const resetToDefaults = () => {
-    setState(structuredClone(DEFAULT_OPTIMIZER_STATE));
+    setState(createDefaultOptimizerState());
   };
 
   const importStateFromJson = (jsonText: string): { ok: boolean; message: string } => {

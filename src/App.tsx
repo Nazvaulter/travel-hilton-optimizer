@@ -6,6 +6,7 @@ import { Tab1TripSetup } from './components/Tab1TripSetup';
 import { Tab2CostEngine } from './components/Tab2CostEngine';
 import { Tab3HiltonEngine } from './components/Tab3HiltonEngine';
 import { Tab4DecisionSummary } from './components/Tab4DecisionSummary';
+import { findNearestAirports, resolveLocalPlaceFallback } from './data/usAirports';
 import { calculateOptimizerResults } from './engine/calculator';
 import {
   clearLiveBrowserCache,
@@ -18,6 +19,7 @@ import { useOptimizerState } from './state/useOptimizerState';
 import type {
   FlightsApiResponse,
   HotelsApiResponse,
+  LiveFlightItinerary,
   TabId,
   TravelModeId,
 } from './types/optimizer';
@@ -29,6 +31,11 @@ export function App() {
   const [hotelsData, setHotelsData] = useState<HotelsApiResponse | null>(null);
   const [flightsLoading, setFlightsLoading] = useState(false);
   const [hotelsLoading, setHotelsLoading] = useState(false);
+  const [pairFlightsData, setPairFlightsData] = useState<FlightsApiResponse | null>(null);
+  const [pairFlightsLoading, setPairFlightsLoading] = useState(false);
+  const [checkedPairItineraries, setCheckedPairItineraries] = useState<LiveFlightItinerary[]>([]);
+  const [checkingPairKeys, setCheckingPairKeys] = useState<string[]>([]);
+  const [checkedEmptyPairs, setCheckedEmptyPairs] = useState<string[]>([]);
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
 
@@ -177,6 +184,147 @@ export function App() {
     state.trip.endDate,
     state.trip.travelers,
   ]);
+
+  const multiOriginIataCsv = useMemo(() => {
+    const resolved =
+      typeof state.trip.originLat === 'number' && typeof state.trip.originLng === 'number'
+        ? { lat: state.trip.originLat, lng: state.trip.originLng }
+        : resolveLocalPlaceFallback(state.trip.origin);
+    if (!resolved) return '';
+    return findNearestAirports(resolved.lat, resolved.lng, 3)
+      .map((m) => m.airport.iata)
+      .join(',');
+  }, [state.trip.originLat, state.trip.originLng, state.trip.origin]);
+
+  const multiDestIataCsv = useMemo(() => {
+    const resolved =
+      typeof state.trip.destLat === 'number' && typeof state.trip.destLng === 'number'
+        ? { lat: state.trip.destLat, lng: state.trip.destLng }
+        : resolveLocalPlaceFallback(state.trip.destination);
+    if (!resolved) return '';
+    return findNearestAirports(resolved.lat, resolved.lng, 3)
+      .map((m) => m.airport.iata)
+      .join(',');
+  }, [state.trip.destLat, state.trip.destLng, state.trip.destination]);
+
+  // Single multi-airport SerpApi query covering all 3x3 nearest airport pairs (cached 6h)
+  useEffect(() => {
+    if (!multiOriginIataCsv || !multiDestIataCsv || !state.trip.startDate || !state.trip.endDate) {
+      return;
+    }
+
+    let active = true;
+    const syncMultiAirportPairs = async () => {
+      setPairFlightsLoading(true);
+      try {
+        const resp = await fetchLiveFlights({
+          departureId: multiOriginIataCsv,
+          arrivalId: multiDestIataCsv,
+          outboundDate: state.trip.startDate,
+          returnDate: state.trip.endDate,
+          adults: state.trip.travelers,
+          travelClass: 1,
+        });
+        if (!active) return;
+        setCheckedPairItineraries([]);
+        setCheckedEmptyPairs([]);
+        setPairFlightsData(resp);
+      } finally {
+        if (active) setPairFlightsLoading(false);
+      }
+    };
+    void syncMultiAirportPairs();
+    return () => {
+      active = false;
+    };
+  }, [
+    multiOriginIataCsv,
+    multiDestIataCsv,
+    state.trip.startDate,
+    state.trip.endDate,
+    state.trip.travelers,
+  ]);
+
+  const handleCheckAirportPair = useCallback(
+    async (originIata: string, destIata: string) => {
+      const pairKey = `${originIata}->${destIata}`;
+      setCheckingPairKeys((prev) => (prev.includes(pairKey) ? prev : [...prev, pairKey]));
+      try {
+        const current = stateRef.current;
+        const resp = await fetchLiveFlights({
+          departureId: originIata,
+          arrivalId: destIata,
+          outboundDate: current.trip.startDate,
+          returnDate: current.trip.endDate,
+          adults: current.trip.travelers,
+          travelClass: 1,
+        });
+        const returned =
+          resp.allItineraries && resp.allItineraries.length > 0
+            ? resp.allItineraries
+            : [...resp.budgetItineraries, ...resp.standardItineraries];
+
+        if (returned.length > 0) {
+          const tagged = returned.map((it) => ({
+            ...it,
+            departureAirportId: it.departureAirportId || originIata,
+            arrivalAirportId: it.arrivalAirportId || destIata,
+          }));
+          setCheckedPairItineraries((prev) => {
+            const seen = new Set(prev.map((item) => item.id));
+            const next = [...prev];
+            for (const it of tagged) {
+              if (!seen.has(it.id)) {
+                seen.add(it.id);
+                next.push(it);
+              }
+            }
+            return next;
+          });
+        } else if (resp.status === 'ok') {
+          setCheckedEmptyPairs((prev) => (prev.includes(pairKey) ? prev : [...prev, pairKey]));
+        }
+      } finally {
+        setCheckingPairKeys((prev) => prev.filter((k) => k !== pairKey));
+      }
+    },
+    [],
+  );
+
+  const combinedPairItineraries = useMemo(() => {
+    const out: LiveFlightItinerary[] = [];
+    const seen = new Set<string>();
+    const addList = (list: LiveFlightItinerary[] | undefined, fallbackDep?: string, fallbackArr?: string) => {
+      if (!list) return;
+      for (const it of list) {
+        const dep = it.departureAirportId || fallbackDep;
+        const arr = it.arrivalAirportId || fallbackArr;
+        const key = `${dep ?? ''}-${arr ?? ''}-${it.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({
+            ...it,
+            departureAirportId: dep,
+            arrivalAirportId: arr,
+          });
+        }
+      }
+    };
+    addList(pairFlightsData?.allItineraries);
+    addList(checkedPairItineraries);
+    if (flightsData?.status === 'ok') {
+      const singleDep = flightsData.departureId.includes(',') ? undefined : flightsData.departureId;
+      const singleArr = flightsData.arrivalId.includes(',') ? undefined : flightsData.arrivalId;
+      addList(
+        flightsData.allItineraries && flightsData.allItineraries.length > 0
+          ? flightsData.allItineraries
+          : [...flightsData.budgetItineraries, ...flightsData.standardItineraries],
+        singleDep,
+        singleArr,
+      );
+    }
+    return out;
+  }, [pairFlightsData, checkedPairItineraries, flightsData]);
 
   // Re-sync live hotels whenever destination, dates, or party size changes
   useEffect(() => {
@@ -328,6 +476,13 @@ export function App() {
         {activeTab === 'setup' ? (
           <Tab1TripSetup
             state={state}
+            pairRankItineraries={combinedPairItineraries}
+            pairRankLoading={pairFlightsLoading}
+            pairRankConfigured={pairFlightsData?.configured ?? flightsData?.configured ?? false}
+            checkingPairKeys={checkingPairKeys}
+            checkedEmptyPairs={checkedEmptyPairs}
+            onCheckAirportPair={handleCheckAirportPair}
+            onApplyFlightItinerary={applyLiveFlightItinerary}
             onUpdateTrip={updateTrip}
             onUpdateWallet={updateWallet}
             onUpdateAssumptions={updateAssumptions}

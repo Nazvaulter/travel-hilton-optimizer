@@ -56,12 +56,22 @@ function normalizePriceLevel(raw?: string): PriceInsightLevel | null {
   return null;
 }
 
+function normalizeIataList(raw: string): string {
+  const codes = raw
+    .split(',')
+    .map((part) => part.trim().toUpperCase())
+    .filter((code) => /^[A-Z]{3}$/.test(code));
+  return Array.from(new Set(codes)).slice(0, 5).join(',');
+}
+
 function parseSerpApiFlightOption(
   option: SerpApiFlightOption,
   adults: 1 | 2,
   index: number,
   priceLevel: PriceInsightLevel | null,
-): Omit<LiveFlightItinerary, 'bucket'> | null {
+  fallbackDepartureId: string,
+  fallbackArrivalId: string,
+): LiveFlightItinerary | null {
   const legs = Array.isArray(option.flights) ? option.flights : [];
   if (legs.length === 0) return null;
   const rawPrice = Number(option.price);
@@ -72,6 +82,13 @@ function parseSerpApiFlightOption(
   const flightNumbers = legs
     .map((leg) => leg.flight_number?.trim())
     .filter((fn): fn is string => Boolean(fn));
+
+  const departureAirportId =
+    legs[0]?.departure_airport?.id?.trim().toUpperCase() ||
+    (fallbackDepartureId.includes(',') ? undefined : fallbackDepartureId);
+  const arrivalAirportId =
+    legs[legs.length - 1]?.arrival_airport?.id?.trim().toUpperCase() ||
+    (fallbackArrivalId.includes(',') ? undefined : fallbackArrivalId);
 
   const stops = Math.max(0, legs.length - 1);
   const stopsLabel = stops === 0 ? 'Nonstop' : `${stops} ${stops === 1 ? 'stop' : 'stops'}`;
@@ -88,7 +105,6 @@ function parseSerpApiFlightOption(
   );
   const airMinutesOneWay = Math.max(20, oneWayDurationMinutes - layoverMinutesOneWay);
 
-  // SerpApi initial type=1 response reports outbound total_duration and total party round-trip price.
   const roundTripDurationHours = Number(((oneWayDurationMinutes * 2) / 60).toFixed(2));
   const roundTripAirHours = Number(((airMinutesOneWay * 2) / 60).toFixed(2));
   const roundTripLayoverHours = Number(((layoverMinutesOneWay * 2) / 60).toFixed(2));
@@ -107,10 +123,13 @@ function parseSerpApiFlightOption(
     extensions.some((ext) => /basic\s*economy|no\s*(free\s*)?carry-on|overhead\s*bin/i.test(ext));
 
   return {
-    id: `${carrierId}_${index}_${flightNumbers.join('-') || rawPrice}`,
+    id: `${departureAirportId || 'ORG'}-${arrivalAirportId || 'DST'}_${carrierId}_${index}_${flightNumbers.join('-') || rawPrice}`,
+    bucket: isUlcc ? 'budget' : 'standard',
     carrierId,
     airlineName: primaryAirline,
     flightNumbers,
+    departureAirportId,
+    arrivalAirportId,
     stops,
     stopsLabel,
     oneWayDurationMinutes,
@@ -132,16 +151,21 @@ export async function queryFlightsProxy(params: {
   outboundDate: string;
   returnDate: string;
   adults: 1 | 2;
+  travelClass?: number;
   refresh?: boolean;
   apiKey?: string;
   fetchImpl?: typeof fetch;
   nowMs?: number;
 }): Promise<FlightsApiResponse> {
-  const departureId = params.departureId.trim().toUpperCase();
-  const arrivalId = params.arrivalId.trim().toUpperCase();
+  const departureId = normalizeIataList(params.departureId);
+  const arrivalId = normalizeIataList(params.arrivalId);
   const outboundDate = params.outboundDate.trim();
   const returnDate = params.returnDate.trim();
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const travelClass =
+    Number.isFinite(params.travelClass) && Number(params.travelClass) >= 1 && Number(params.travelClass) <= 4
+      ? Math.round(Number(params.travelClass))
+      : 1;
   const nowMs = params.nowMs ?? Date.now();
   const fetchedAt = new Date(nowMs).toISOString();
   const apiKey = (params.apiKey ?? process.env.SERPAPI_KEY ?? '').trim();
@@ -157,13 +181,15 @@ export async function queryFlightsProxy(params: {
       outboundDate,
       returnDate,
       adults,
+      travelClass,
       priceInsights: null,
       budgetItineraries: [],
       standardItineraries: [],
+      allItineraries: [],
     };
   }
 
-  if (!/^[A-Z]{3}$/.test(departureId) || !/^[A-Z]{3}$/.test(arrivalId) || !outboundDate || !returnDate) {
+  if (!departureId || !arrivalId || !outboundDate || !returnDate) {
     return {
       configured: true,
       status: 'error',
@@ -174,13 +200,15 @@ export async function queryFlightsProxy(params: {
       outboundDate,
       returnDate,
       adults,
+      travelClass,
       priceInsights: null,
       budgetItineraries: [],
       standardItineraries: [],
+      allItineraries: [],
     };
   }
 
-  const cacheKey = `flights:${departureId}:${arrivalId}:${outboundDate}:${returnDate}:${adults}`;
+  const cacheKey = `flights:${departureId}:${arrivalId}:${outboundDate}:${returnDate}:${adults}:c${travelClass}`;
   if (!params.refresh) {
     const cached = getServerCached<FlightsApiResponse>(cacheKey, nowMs);
     if (cached) {
@@ -200,11 +228,12 @@ export async function queryFlightsProxy(params: {
     outbound_date: outboundDate,
     return_date: returnDate,
     adults: String(adults),
+    travel_class: String(travelClass),
     api_key: apiKey,
   });
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  const timer = setTimeout(() => controller.abort(), 9500);
 
   try {
     const resp = await fetchImpl(`https://serpapi.com/search.json?${searchParams.toString()}`, {
@@ -223,9 +252,11 @@ export async function queryFlightsProxy(params: {
         outboundDate,
         returnDate,
         adults,
+        travelClass,
         priceInsights: null,
         budgetItineraries: [],
         standardItineraries: [],
+        allItineraries: [],
       };
     }
 
@@ -241,9 +272,11 @@ export async function queryFlightsProxy(params: {
         outboundDate,
         returnDate,
         adults,
+        travelClass,
         priceInsights: null,
         budgetItineraries: [],
         standardItineraries: [],
+        allItineraries: [],
       };
     }
 
@@ -256,8 +289,10 @@ export async function queryFlightsProxy(params: {
     ];
 
     const parsedOptions = rawCombined
-      .map((opt, idx) => parseSerpApiFlightOption(opt, adults, idx, priceLevel))
-      .filter((item): item is Omit<LiveFlightItinerary, 'bucket'> => item !== null);
+      .map((opt, idx) =>
+        parseSerpApiFlightOption(opt, adults, idx, priceLevel, departureId, arrivalId),
+      )
+      .filter((item): item is LiveFlightItinerary => item !== null);
 
     // Budget bucket: prioritize ULCCs first, then basic-economy / lowest fares
     const ulccOptions = parsedOptions
@@ -267,11 +302,11 @@ export async function queryFlightsProxy(params: {
       .filter((o) => !o.isUlcc)
       .sort((a, b) => a.farePerPersonUsd - b.farePerPersonUsd);
 
-    const budgetPool = [...ulccOptions];
+    const budgetPool: LiveFlightItinerary[] = [...ulccOptions];
     for (const candidate of basicLegacyOptions) {
       if (budgetPool.length >= 5) break;
       if (ulccOptions.length < 3 || candidate.isBasicEconomy) {
-        budgetPool.push({ ...candidate, isBasicEconomy: true });
+        budgetPool.push({ ...candidate, isBasicEconomy: true, bucket: 'budget' });
       }
     }
 
@@ -279,7 +314,6 @@ export async function queryFlightsProxy(params: {
       .slice(0, 5)
       .map((item) => ({ ...item, bucket: 'budget' }));
 
-    // Standard bucket: legacy / full-service carriers
     const standardItineraries: LiveFlightItinerary[] = parsedOptions
       .filter((o) => !o.isUlcc)
       .slice(0, 5)
@@ -295,6 +329,7 @@ export async function queryFlightsProxy(params: {
       outboundDate,
       returnDate,
       adults,
+      travelClass,
       priceInsights: insights
         ? {
             lowestPriceTotalUsd: Number.isFinite(Number(insights.lowest_price))
@@ -311,6 +346,7 @@ export async function queryFlightsProxy(params: {
         : null,
       budgetItineraries,
       standardItineraries,
+      allItineraries: parsedOptions.slice(0, 40),
     };
 
     setServerCached(cacheKey, result, SIX_HOURS_MS, nowMs);
@@ -326,9 +362,11 @@ export async function queryFlightsProxy(params: {
       outboundDate,
       returnDate,
       adults,
+      travelClass,
       priceInsights: null,
       budgetItineraries: [],
       standardItineraries: [],
+      allItineraries: [],
     };
   } finally {
     clearTimeout(timer);
@@ -342,6 +380,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const outboundDate = q.get('outbound_date') ?? '';
   const returnDate = q.get('return_date') ?? '';
   const adults: 1 | 2 = Number(q.get('adults')) === 1 ? 1 : 2;
+  const travelClass = q.get('travel_class') ? Number(q.get('travel_class')) : 1;
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
 
   const result = await queryFlightsProxy({
@@ -350,6 +389,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     outboundDate,
     returnDate,
     adults,
+    travelClass,
     refresh,
   });
 
