@@ -1317,6 +1317,44 @@ select {
   background-color: var(--bg-paper);
 }
 
+/* Compact Max Stops Control (Trip Setup & Cost Comparison) */
+.max-stops-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.max-stops-bar-light {
+  border-top: none;
+  padding: 0 0 0.6rem;
+}
+
+.max-stops-bar-left,
+.max-stops-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.max-stops-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.segmented-compact .seg-btn {
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8125rem;
+}
+
 /* Concise Top Airport Pairs Ranker (Tab 1) */
 .pair-ranker {
   grid-column: 1 / -1;

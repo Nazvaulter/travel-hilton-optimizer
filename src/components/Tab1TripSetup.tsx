@@ -24,6 +24,10 @@ import type {
   TripBasics,
 } from '../types/optimizer';
 import { rankAirportPairs, type RankedAirportPair } from '../utils/airportPairRanker';
+import {
+  formatNoMatchingFlightsLabel,
+  normalizeMaxStops,
+} from '../utils/flightStopFilter';
 import { formatCpp, formatUsd } from '../utils/formatters';
 import { NumericInput } from './NumericInput';
 
@@ -34,8 +38,15 @@ interface Tab1TripSetupProps {
   pairRankConfigured: boolean;
   checkingPairKeys: string[];
   checkedEmptyPairs: string[];
+  canSearchNonstopOnly: boolean;
+  nonstopSearching: boolean;
+  onSearchNonstopOnly: () => Promise<void>;
   onCheckAirportPair: (originIata: string, destIata: string) => Promise<void>;
-  onApplyFlightItinerary: (bucket: 'budget' | 'standard', itinerary: LiveFlightItinerary) => void;
+  onApplyFlightItinerary: (
+    bucket: 'budget' | 'standard',
+    itinerary: LiveFlightItinerary,
+    options?: { slotNotice?: string | null },
+  ) => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
@@ -60,6 +71,9 @@ export function Tab1TripSetup({
   pairRankConfigured,
   checkingPairKeys,
   checkedEmptyPairs,
+  canSearchNonstopOnly,
+  nonstopSearching,
+  onSearchNonstopOnly,
   onCheckAirportPair,
   onApplyFlightItinerary,
   onUpdateTrip,
@@ -90,6 +104,8 @@ export function Tab1TripSetup({
   }, []);
 
   const { trip, assumptions, wallet, drive, flyStandard } = state;
+  const maxStops = normalizeMaxStops(trip.maxStops);
+  const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const fuelGrade: FuelGrade = assumptions.fuelGrade ?? 'regular';
   const estPumpGasCost =
     (trip.roundTripMiles / Math.max(1, assumptions.vehicleMpg)) * assumptions.gasPricePerGallon;
@@ -157,8 +173,9 @@ export function Tab1TripSetup({
         destMatches: destNearestAirports.slice(0, 3),
         itineraries: pairRankItineraries,
         state,
+        maxStops,
       }),
-    [originNearestAirports, destNearestAirports, pairRankItineraries, state],
+    [originNearestAirports, destNearestAirports, pairRankItineraries, state, maxStops],
   );
 
   const visiblePairRows = showAllPairs ? pairRankResult.allRows : pairRankResult.topRows;
@@ -528,6 +545,55 @@ export function Tab1TripSetup({
           </div>
 
           {pairRankResult.allRows.length > 0 ? (
+            <div className="max-stops-bar" id="setup-max-stops-control">
+              <div className="max-stops-bar-left">
+                <span className="max-stops-label">Max Stops</span>
+                <div className="segmented segmented-compact" role="group" aria-label="Max stops filter">
+                  <button
+                    id="btn-setup-max-stops-0"
+                    type="button"
+                    className={`seg-btn ${maxStops === 0 ? 'active' : ''}`}
+                    onClick={() => onUpdateTrip({ maxStops: 0 })}
+                  >
+                    Nonstop
+                  </button>
+                  <button
+                    id="btn-setup-max-stops-1"
+                    type="button"
+                    className={`seg-btn ${maxStops === 1 ? 'active' : ''}`}
+                    onClick={() => onUpdateTrip({ maxStops: 1 })}
+                  >
+                    &lt;=1 stop
+                  </button>
+                  <button
+                    id="btn-setup-max-stops-2"
+                    type="button"
+                    className={`seg-btn ${maxStops === 2 ? 'active' : ''}`}
+                    onClick={() => onUpdateTrip({ maxStops: 2 })}
+                  >
+                    &lt;=2 stops
+                  </button>
+                </div>
+              </div>
+              <div className="max-stops-bar-right">
+                {canSearchNonstopOnly ? (
+                  <button
+                    id="btn-setup-search-nonstop"
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={nonstopSearching}
+                    onClick={() => void onSearchNonstopOnly()}
+                  >
+                    {nonstopSearching ? 'Searching nonstop...' : 'Search nonstop only'}
+                  </button>
+                ) : (
+                  <span className="field-hint">Max 15h/leg · excludes 3+ stops</span>
+                )}
+              </div>
+            </div>
+          ) : null}
+
+          {pairRankResult.allRows.length > 0 ? (
             <div className="pair-ranker" id="top-airport-pairs">
               <div className="pair-ranker-head">
                 <div className="pair-ranker-title-wrap">
@@ -542,7 +608,7 @@ export function Tab1TripSetup({
                     : pairRankResult.pricedPairCount > 0
                       ? `${pairRankResult.pricedPairCount}/${pairRankResult.allRows.length} priced`
                       : pairRankConfigured
-                        ? 'No fares returned'
+                        ? noMatchStopLabel
                         : 'Manual mode'}
                 </span>
               </div>
@@ -588,9 +654,11 @@ export function Tab1TripSetup({
                             {row.airlineStopsLabel
                               ? row.airlineStopsLabel
                               : wasCheckedEmpty
-                                ? 'No live fares returned'
+                                ? noMatchStopLabel
                                 : pairRankConfigured
-                                  ? 'Not in top 3x3 results'
+                                  ? pairRankResult.pricedPairCount === 0 && !pairRankLoading
+                                    ? noMatchStopLabel
+                                    : 'Not in top 3x3 results'
                                   : 'Set SERPAPI_KEY for live pair fares'}
                           </span>
                         </span>

@@ -3,8 +3,10 @@ import type { NearestAirportMatch } from '../data/usAirports';
 import type {
   GlobalAssumptions,
   LiveFlightItinerary,
+  MaxStopsOption,
   OptimizerState,
 } from '../types/optimizer';
+import { filterItinerariesByStopCap, normalizeMaxStops } from './flightStopFilter';
 
 export type PairWinnerBadge =
   | 'Lowest & Fastest'
@@ -118,9 +120,12 @@ export function rankAirportPairs(params: {
   destMatches: NearestAirportMatch[];
   itineraries: LiveFlightItinerary[];
   state: OptimizerState;
+  maxStops?: MaxStopsOption;
 }): AirportPairRankResult {
   const origins = params.originMatches.slice(0, 3);
   const dests = params.destMatches.slice(0, 3);
+  const activeMaxStops = normalizeMaxStops(params.maxStops ?? params.state.trip.maxStops);
+  const eligibleItineraries = filterItinerariesByStopCap(params.itineraries, activeMaxStops);
 
   if (origins.length === 0 || dests.length === 0) {
     return { topRows: [], allRows: [], pricedPairCount: 0, missingPairCount: 0 };
@@ -148,7 +153,7 @@ export function rankAirportPairs(params: {
         ((o.drivingMiles + d.drivingMiles) / AIRPORT_DRIVE_AVG_MPH) * 60,
       );
 
-      const matching = params.itineraries.filter(
+      const matching = eligibleItineraries.filter(
         (it) =>
           it.departureAirportId === o.airport.iata && it.arrivalAirportId === d.airport.iata,
       );

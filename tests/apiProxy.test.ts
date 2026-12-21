@@ -238,6 +238,149 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(requestedUrls).toHaveLength(2);
   });
 
+  it('defaults SerpApi flights to stops=2 & max_duration=900, caches by stops+max_duration, rejects 3-stop flights, and prevents silent duplicates', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          best_flights: [
+            {
+              price: 520,
+              total_duration: 210,
+              flights: [
+                { airline: 'American', flight_number: 'AA 101', duration: 95 },
+                { airline: 'American', flight_number: 'AA 202', duration: 60 },
+              ],
+              layovers: [{ duration: 55, id: 'CLT', name: 'Charlotte' }],
+            },
+            {
+              price: 680,
+              total_duration: 125,
+              flights: [{ airline: 'Delta', flight_number: 'DL 900', duration: 125 }],
+            },
+          ],
+          other_flights: [
+            {
+              // 3-stop flight (4 legs) — MUST always be hard-rejected
+              price: 210,
+              total_duration: 480,
+              flights: [
+                { airline: 'Frontier', flight_number: 'F9 1', duration: 60 },
+                { airline: 'Frontier', flight_number: 'F9 2', duration: 60 },
+                { airline: 'Frontier', flight_number: 'F9 3', duration: 60 },
+                { airline: 'Frontier', flight_number: 'F9 4', duration: 60 },
+              ],
+              layovers: [{ duration: 80 }, { duration: 80 }, { duration: 80 }],
+            },
+            {
+              // Overnight layover exceeding 900 min — MUST be rejected at default max_duration=900
+              price: 240,
+              total_duration: 1050,
+              flights: [
+                { airline: 'Spirit', flight_number: 'NK 10', duration: 90 },
+                { airline: 'Spirit', flight_number: 'NK 20', duration: 90 },
+              ],
+              layovers: [{ duration: 870 }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    // Default call sends stops=2 (never 0) and max_duration=900
+    const resDefault = await queryFlightsProxy({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 3_000_000,
+    });
+
+    expect(requestedUrls).toHaveLength(1);
+    expect(requestedUrls[0]).toContain('stops=2');
+    expect(requestedUrls[0]).toContain('max_duration=900');
+    expect(resDefault.stops).toBe(2);
+    expect(resDefault.maxDurationMinutes).toBe(900);
+    // 3-stop Frontier & overnight Spirit rejected; no ULCC remains at <=1 stop
+    expect(resDefault.allItineraries?.map((i) => i.carrierId)).toEqual(['american', 'delta']);
+    // Distinct nonstop Delta preferred for Fly Standard while Fly Budget gets AA 1-stop with notice
+    expect(resDefault.budgetItineraries[0].carrierId).toBe('american');
+    expect(resDefault.standardItineraries[0].carrierId).toBe('delta');
+    expect(resDefault.standardItineraries[0].stops).toBe(0);
+    expect(resDefault.budgetSlotNotice).toBe('No ULCC at <=1 stop — showing next lowest');
+
+    // Passing stops=0 normalizes to stops=2 and hits cache (never sends stops=0)
+    const resZeroNormalized = await queryFlightsProxy({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      stops: 0,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 3_005_000,
+    });
+    expect(requestedUrls).toHaveLength(1);
+    expect(resZeroNormalized.cached).toBe(true);
+    expect(resZeroNormalized.stops).toBe(2);
+
+    // Switching up to stops=3 (<=2 stops) uses a distinct cache key and still hard-rejects 3-stop Frontier
+    const resTwoStops = await queryFlightsProxy({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      stops: 3,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 3_010_000,
+    });
+    expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls[1]).toContain('stops=3');
+    expect(resTwoStops.allItineraries?.every((i) => i.stops <= 2)).toBe(true);
+
+    // Switching to stops=1 (Nonstop only) filters down to Delta nonstop only and uses separate cache key
+    const resNonstop = await queryFlightsProxy({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      stops: 1,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 3_015_000,
+    });
+    expect(requestedUrls).toHaveLength(3);
+    expect(requestedUrls[2]).toContain('stops=1');
+    expect(resNonstop.allItineraries).toHaveLength(1);
+    expect(resNonstop.allItineraries?.[0].carrierId).toBe('delta');
+    expect(resNonstop.budgetSlotNotice).toBe('Same flight · no ULCC Nonstop');
+
+    // Different maxDurationMinutes uses a separate cache key
+    await queryFlightsProxy({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      stops: 2,
+      maxDurationMinutes: 600,
+      apiKey: 'serp-test-key',
+      fetchImpl: mockFetch,
+      nowMs: 3_020_000,
+    });
+    expect(requestedUrls).toHaveLength(4);
+    expect(requestedUrls[3]).toContain('max_duration=600');
+  });
+
   it('filters Google Hotels results to Hilton properties and auto-detects 10x vs 5x 2026 earn tiers', async () => {
     const mockFetch: typeof fetch = async () =>
       new Response(

@@ -8,6 +8,10 @@ import type {
 } from '../types/optimizer';
 import { computeRegionalFallbackGasPrice } from './gasPriceService';
 import { calculateRouteBetweenPlaces } from './locationRouteService';
+import {
+  normalizeMaxDurationMinutes,
+  normalizeSerpApiStops,
+} from '../utils/flightStopFilter';
 
 export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v2:';
@@ -260,6 +264,8 @@ export async function fetchLiveFlights(params: {
   returnDate: string;
   adults: 1 | 2;
   travelClass?: number;
+  stops?: number;
+  maxDurationMinutes?: number;
   forceRefresh?: boolean;
   fetchImpl?: typeof fetch;
   storage?: Storage;
@@ -279,8 +285,10 @@ export async function fetchLiveFlights(params: {
   const arr = normalizeList(params.arrivalId);
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
   const travelClass = params.travelClass ?? 1;
+  const serpStops = normalizeSerpApiStops(params.stops);
+  const maxDurationMinutes = normalizeMaxDurationMinutes(params.maxDurationMinutes);
   const nowMs = params.nowMs ?? Date.now();
-  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}`;
+  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}:s${serpStops}:d${maxDurationMinutes}`;
 
   if (!params.forceRefresh) {
     const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
@@ -295,6 +303,8 @@ export async function fetchLiveFlights(params: {
     return_date: params.returnDate,
     adults: String(adults),
     travel_class: String(travelClass),
+    stops: String(serpStops),
+    max_duration: String(maxDurationMinutes),
     currency: 'USD',
   });
   if (params.forceRefresh) q.set('refresh', '1');
@@ -325,6 +335,9 @@ export async function fetchLiveFlights(params: {
     returnDate: params.returnDate,
     adults,
     travelClass,
+    stops: serpStops,
+    maxDurationMinutes,
+    budgetSlotNotice: null,
     priceInsights: null,
     budgetItineraries: [],
     standardItineraries: [],

@@ -842,7 +842,7 @@ function buildFlyBudgetColumn(
   return {
     mode: 'fly_budget',
     label: 'Fly Budget',
-    subtitle: `${carrierDisplay} · Explicit Ancillaries`,
+    subtitle: flyBudget.slotNotice || `${carrierDisplay} · Explicit Ancillaries`,
     carrierSummaryLabel: `${carrierDisplay} · ${stopsPart}`,
     fareProvenanceLabel:
       flyBudget.fareSource === 'live_serpapi'

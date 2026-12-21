@@ -20,7 +20,12 @@ import type {
   OptimizerResults,
   OptimizerState,
   TravelModeId,
+  TripBasics,
 } from '../types/optimizer';
+import {
+  formatNoMatchingFlightsLabel,
+  normalizeMaxStops,
+} from '../utils/flightStopFilter';
 import {
   formatHours,
   formatPoints,
@@ -38,13 +43,21 @@ interface Tab2CostEngineProps {
   results: OptimizerResults;
   flightsData: FlightsApiResponse | null;
   flightsLoading: boolean;
+  canSearchNonstopOnly: boolean;
+  nonstopSearching: boolean;
+  onSearchNonstopOnly: () => Promise<void>;
   activeModeTab: TravelModeId;
   onSelectModeTab: (mode: TravelModeId) => void;
   onChooseMode: (mode: TravelModeId) => void;
+  onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
   onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
-  onApplyFlightItinerary: (bucket: 'budget' | 'standard', itinerary: LiveFlightItinerary) => void;
+  onApplyFlightItinerary: (
+    bucket: 'budget' | 'standard',
+    itinerary: LiveFlightItinerary,
+    options?: { slotNotice?: string | null },
+  ) => void;
   onGoToTab: (tab: 'setup' | 'hilton' | 'summary') => void;
 }
 
@@ -60,9 +73,13 @@ export function Tab2CostEngine({
   results,
   flightsData,
   flightsLoading,
+  canSearchNonstopOnly,
+  nonstopSearching,
+  onSearchNonstopOnly,
   activeModeTab,
   onSelectModeTab,
   onChooseMode,
+  onUpdateTrip,
   onUpdateDrive,
   onUpdateFlyBudget,
   onUpdateFlyStandard,
@@ -73,6 +90,8 @@ export function Tab2CostEngine({
   const [showStandardTime, setShowStandardTime] = useState(false);
 
   const { trip, assumptions, drive, flyBudget, flyStandard, hilton, wallet, chosenMode } = state;
+  const maxStops = normalizeMaxStops(trip.maxStops);
+  const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const { columns, columnOrder } = results;
 
   const { originIata, destIata } = useMemo(() => {
@@ -258,6 +277,7 @@ export function Tab2CostEngine({
     }
 
     if (flightsData?.status === 'ok' && itineraries.length > 0) {
+      const slotNotice = bucket === 'budget' ? flightsData.budgetSlotNotice : null;
       return (
         <div className="itinerary-picker" style={{ marginBottom: '1rem' }}>
           <div className="itinerary-picker-head">
@@ -268,6 +288,11 @@ export function Tab2CostEngine({
               </span>
             ) : null}
           </div>
+          {slotNotice ? (
+            <div className="field-hint" style={{ marginBottom: '0.4rem' }}>
+              {slotNotice}
+            </div>
+          ) : null}
           <div className="itinerary-list tabular-nums">
             {itineraries.map((it) => {
               const active = selectedId === it.id;
@@ -276,7 +301,15 @@ export function Tab2CostEngine({
                   key={it.id}
                   type="button"
                   className={`itinerary-option ${active ? 'active' : ''}`}
-                  onClick={() => onApplyFlightItinerary(bucket, it)}
+                  onClick={() =>
+                    onApplyFlightItinerary(
+                      bucket,
+                      it,
+                      bucket === 'budget'
+                        ? { slotNotice: it.isUlcc ? null : slotNotice }
+                        : undefined,
+                    )
+                  }
                 >
                   <div className="itinerary-option-main">
                     <strong>{it.airlineName}</strong>
@@ -292,6 +325,52 @@ export function Tab2CostEngine({
                 </button>
               );
             })}
+          </div>
+        </div>
+      );
+    }
+
+    if (flightsData?.status === 'ok' && itineraries.length === 0) {
+      return (
+        <div className="editorial-note" style={{ marginBottom: '0.9rem' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.5rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <strong style={{ fontSize: '0.875rem' }}>
+              {noMatchStopLabel} ({airportPairLabel})
+            </strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              {canSearchNonstopOnly ? (
+                <button
+                  id={`btn-picker-search-nonstop-${bucket}`}
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={nonstopSearching}
+                  onClick={() => void onSearchNonstopOnly()}
+                >
+                  {nonstopSearching ? 'Searching nonstop...' : 'Search nonstop only'}
+                </button>
+              ) : null}
+              <a
+                id={`link-google-flights-${bucket}`}
+                className="external-rate-link"
+                href={googleFlightsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open Google Flights -&gt;
+              </a>
+            </div>
+          </div>
+          <div className="field-hint" style={{ marginTop: '0.25rem' }}>
+            Adjust Max Stops above, switch airport pairs in Trip Setup, or enter a manual fare
+            below.
           </div>
         </div>
       );
@@ -342,8 +421,58 @@ export function Tab2CostEngine({
         </div>
       </div>
 
-      {/* Top 3-Column Side-by-Side Matrix (Works at 390px mobile AND Desktop) */}
+      {/* Lightweight Max Stops Mirror + Top 3-Column Side-by-Side Matrix */}
       <section aria-label="Side-by-Side Travel Mode Matrix">
+        <div className="max-stops-bar max-stops-bar-light" id="compare-max-stops-control">
+          <div className="max-stops-bar-left">
+            <span className="max-stops-label">Max Stops</span>
+            <div className="segmented segmented-compact" role="group" aria-label="Max stops filter">
+              <button
+                id="btn-compare-max-stops-0"
+                type="button"
+                className={`seg-btn ${maxStops === 0 ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ maxStops: 0 })}
+              >
+                Nonstop
+              </button>
+              <button
+                id="btn-compare-max-stops-1"
+                type="button"
+                className={`seg-btn ${maxStops === 1 ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ maxStops: 1 })}
+              >
+                &lt;=1 stop
+              </button>
+              <button
+                id="btn-compare-max-stops-2"
+                type="button"
+                className={`seg-btn ${maxStops === 2 ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ maxStops: 2 })}
+              >
+                &lt;=2 stops
+              </button>
+            </div>
+          </div>
+          <div className="max-stops-bar-right">
+            {canSearchNonstopOnly ? (
+              <button
+                id="btn-compare-search-nonstop"
+                type="button"
+                className="btn btn-sm"
+                disabled={nonstopSearching}
+                onClick={() => void onSearchNonstopOnly()}
+              >
+                {nonstopSearching ? 'Searching nonstop...' : 'Search nonstop only'}
+              </button>
+            ) : flightsData?.status === 'ok' &&
+              (flightsData.allItineraries?.length ?? 0) === 0 ? (
+              <span className="field-hint">{noMatchStopLabel}</span>
+            ) : (
+              <span className="field-hint">{airportPairLabel} · max 15h/leg</span>
+            )}
+          </div>
+        </div>
+
         <table className="compare-matrix-table tabular-nums">
           <thead>
             <tr>
@@ -370,6 +499,11 @@ export function Tab2CostEngine({
                 <td key={col.mode} className="matrix-mode-cell">
                   <div className="matrix-primary-text">{col.carrierSummaryLabel}</div>
                   <div className="matrix-sub-tag">{col.fareProvenanceLabel}</div>
+                  {col.mode === 'fly_budget' && flyBudget.slotNotice ? (
+                    <div id="budget-slot-notice" className="matrix-sub-note">
+                      {flyBudget.slotNotice}
+                    </div>
+                  ) : null}
                 </td>
               ))}
             </tr>

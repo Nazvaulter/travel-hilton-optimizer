@@ -19,6 +19,10 @@ export type DestGroundMode = 'rideshare' | 'rental';
 
 export type FuelGrade = 'regular' | 'midgrade' | 'premium';
 
+export type MaxStopsOption = 0 | 1 | 2;
+
+export type SerpApiStopsParam = 1 | 2 | 3;
+
 export type RouteMeasureSource = 'live_route' | 'estimated' | 'manual';
 
 export type GasPriceSource = 'eia_live' | 'regional_estimate' | 'manual';
@@ -68,6 +72,7 @@ export interface TripBasics {
   destLng?: number;
   destState?: string;
   destAirportIata?: string;
+  maxStops?: MaxStopsOption;
   routeMeasureSource?: RouteMeasureSource;
   oneWayDriveHours?: number;
 }
@@ -106,6 +111,7 @@ export interface FlyBudgetInputs {
   carrierLabel?: string;
   flightNumbersLabel?: string;
   stopsLabel?: string;
+  slotNotice?: string | null;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
   selectedItineraryId?: string | null;
@@ -139,6 +145,7 @@ export interface FlyStandardInputs {
   carrierLabel?: string;
   flightNumbersLabel?: string;
   stopsLabel?: string;
+  slotNotice?: string | null;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
   selectedItineraryId?: string | null;
@@ -244,6 +251,9 @@ export interface FlightsApiResponse {
   returnDate: string;
   adults: 1 | 2;
   travelClass?: number;
+  stops?: SerpApiStopsParam;
+  maxDurationMinutes?: number;
+  budgetSlotNotice?: string | null;
   priceInsights: {
     lowestPriceTotalUsd?: number;
     priceLevel?: PriceInsightLevel | null;

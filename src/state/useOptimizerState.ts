@@ -23,6 +23,7 @@ import type {
   YtdStatusInputs,
 } from '../types/optimizer';
 import { formatCpp, formatHours, formatPoints, formatUsd } from '../utils/formatters';
+import { normalizeMaxStops } from '../utils/flightStopFilter';
 
 const STORAGE_STATE_KEY = 'hilton_travel_optimizer_2026_v2';
 
@@ -50,6 +51,7 @@ function mergeWithDefaultState(raw: unknown): OptimizerState {
     ...defaults.trip,
     ...rawTrip,
     travelers: normalizeTravelers(rawTrip.travelers ?? defaults.trip.travelers),
+    maxStops: normalizeMaxStops(rawTrip.maxStops ?? defaults.trip.maxStops),
   };
 
   // Auto-roll stale past dates (e.g. from older localStorage snapshots) to today + 30 days
@@ -161,6 +163,10 @@ export function useOptimizerState() {
           patch.travelers !== undefined
             ? normalizeTravelers(patch.travelers)
             : prev.trip.travelers,
+        maxStops:
+          patch.maxStops !== undefined
+            ? normalizeMaxStops(patch.maxStops)
+            : normalizeMaxStops(prev.trip.maxStops),
       };
       let nextFlyBudget = prev.flyBudget;
       let nextFlyStandard = prev.flyStandard;
@@ -218,6 +224,9 @@ export function useOptimizerState() {
   const updateFlyBudget = (patch: Partial<FlyBudgetInputs>) => {
     setState((prev) => {
       const next = { ...prev.flyBudget, ...patch };
+      if (patch.fareSource === 'manual' && patch.slotNotice === undefined) {
+        next.slotNotice = null;
+      }
       if (patch.carrierId && patch.carrierId !== prev.flyBudget.carrierId) {
         const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
         next.carrierLabel = prof.name;
@@ -227,6 +236,9 @@ export function useOptimizerState() {
           : prof.carryOnFeeRoundTripUsd;
         next.roundTripCheckedBagFeePerPerson = prof.firstCheckedBagFeeRoundTripUsd;
         next.roundTripSeatFeePerPerson = prof.basicSeatSelectionFeeRoundTripUsd;
+        if (patch.slotNotice === undefined) {
+          next.slotNotice = null;
+        }
       }
       return {
         ...prev,
@@ -254,6 +266,7 @@ export function useOptimizerState() {
   const applyLiveFlightItinerary = (
     bucket: 'budget' | 'standard',
     itinerary: LiveFlightItinerary,
+    options?: { slotNotice?: string | null },
   ) => {
     const prof = getAirlineFeeProfile(itinerary.carrierId);
     if (bucket === 'budget') {
@@ -262,6 +275,7 @@ export function useOptimizerState() {
         carrierLabel: itinerary.airlineName,
         flightNumbersLabel: itinerary.flightNumbers.join(' / ') || undefined,
         stopsLabel: itinerary.stopsLabel,
+        slotNotice: options?.slotNotice ?? null,
         fareSource: 'live_serpapi',
         priceInsightLevel: itinerary.priceLevel ?? null,
         selectedItineraryId: itinerary.id,

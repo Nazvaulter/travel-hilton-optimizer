@@ -208,4 +208,53 @@ describe('airportPairRanker', () => {
     expect(res.topRows[1].winnerBadge).toBe('Best Nonstop');
     expect(formatMinutesCompact(185)).toBe('3h 05m');
   });
+
+  it('enforces maxStops cap and hard-rejects 3+ stop itineraries in Top Airport Pairs', () => {
+    const state = createDefaultOptimizerState();
+    const origins = [makeAirportMatch('SAV', 20)];
+    const dests = [makeAirportMatch('ABE', 10)];
+
+    const itineraries: LiveFlightItinerary[] = [
+      makeItinerary({
+        id: 'sav-abe-3stop',
+        departureAirportId: 'SAV',
+        arrivalAirportId: 'ABE',
+        totalPartyFareUsd: 180,
+        farePerPersonUsd: 90,
+        stops: 3,
+        stopsLabel: '3 stops',
+      }),
+      makeItinerary({
+        id: 'sav-abe-2stop',
+        departureAirportId: 'SAV',
+        arrivalAirportId: 'ABE',
+        totalPartyFareUsd: 260,
+        farePerPersonUsd: 130,
+        stops: 2,
+        stopsLabel: '2 stops',
+      }),
+      makeItinerary({
+        id: 'sav-abe-1stop',
+        departureAirportId: 'SAV',
+        arrivalAirportId: 'ABE',
+        totalPartyFareUsd: 420,
+        farePerPersonUsd: 210,
+        stops: 1,
+        stopsLabel: '1 stop',
+      }),
+    ];
+
+    // Default <=1 stop ignores 2-stop and 3-stop options
+    const res1 = rankAirportPairs({ originMatches: origins, destMatches: dests, itineraries, state, maxStops: 1 });
+    expect(res1.allRows[0].bestItinerary?.id).toBe('sav-abe-1stop');
+
+    // Nonstop (0) returns unpriced rather than falling back to 1-stop or 3-stop
+    const res0 = rankAirportPairs({ originMatches: origins, destMatches: dests, itineraries, state, maxStops: 0 });
+    expect(res0.pricedPairCount).toBe(0);
+    expect(res0.allRows[0].bestItinerary).toBeNull();
+
+    // <=2 stops picks the 2-stop flight but still hard-rejects the cheaper 3-stop flight
+    const res2 = rankAirportPairs({ originMatches: origins, destMatches: dests, itineraries, state, maxStops: 2 });
+    expect(res2.allRows[0].bestItinerary?.id).toBe('sav-abe-2stop');
+  });
 });

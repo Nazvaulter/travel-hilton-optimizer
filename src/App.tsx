@@ -20,14 +20,26 @@ import type {
   FlightsApiResponse,
   HotelsApiResponse,
   LiveFlightItinerary,
+  MaxStopsOption,
+  SerpApiStopsParam,
   TabId,
   TravelModeId,
 } from './types/optimizer';
+import {
+  DEFAULT_MAX_DURATION_MINUTES,
+  filterItinerariesByStopCap,
+  maxStopsToSerpApiStops,
+  normalizeMaxStops,
+  selectBudgetAndStandardSlots,
+} from './utils/flightStopFilter';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('compare');
   const [activeCompareModeTab, setActiveCompareModeTab] = useState<TravelModeId>('drive');
   const [flightsData, setFlightsData] = useState<FlightsApiResponse | null>(null);
+  const [nonstopByKey, setNonstopByKey] = useState<Record<string, FlightsApiResponse>>({});
+  const [nonstopSearching, setNonstopSearching] = useState(false);
+  const [nonstopSearchedKeys, setNonstopSearchedKeys] = useState<string[]>([]);
   const [hotelsData, setHotelsData] = useState<HotelsApiResponse | null>(null);
   const [flightsLoading, setFlightsLoading] = useState(false);
   const [hotelsLoading, setHotelsLoading] = useState(false);
@@ -62,6 +74,18 @@ export function App() {
   }, [state]);
 
   const results = useMemo(() => calculateOptimizerResults(state), [state]);
+  const maxStops: MaxStopsOption = normalizeMaxStops(state.trip.maxStops);
+  // Quota-saving auto-fetch tier: <=1 stop & Nonstop share the cached stops=2 batch;
+  // <=2 stops uses a separate cached stops=3 batch so toggling back stays instant & free.
+  const autoSerpStops: SerpApiStopsParam = maxStops === 2 ? 3 : 2;
+
+  const selectedPairSearchKey =
+    state.trip.originAirportIata && state.trip.destAirportIata
+      ? `${state.trip.originAirportIata}->${state.trip.destAirportIata}|${state.trip.startDate}|${state.trip.endDate}|${state.trip.travelers}`
+      : '';
+  const nonstopFlightsData = selectedPairSearchKey
+    ? (nonstopByKey[selectedPairSearchKey] ?? null)
+    : null;
 
   // Initial route & gas resolution on mount (cached 6h in localStorage + server)
   useEffect(() => {
@@ -131,7 +155,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-sync live flights whenever airport pair, dates, or party size changes
+  // Re-sync live flights whenever airport pair, dates, party size, or server stop tier changes
   useEffect(() => {
     const dep = state.trip.originAirportIata;
     const arr = state.trip.destAirportIata;
@@ -147,27 +171,12 @@ export function App() {
           outboundDate: state.trip.startDate,
           returnDate: state.trip.endDate,
           adults: state.trip.travelers,
+          stops: autoSerpStops,
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (!active) return;
         setFlightsData(resp);
         setLastRefreshedAt(resp.fetchedAt);
-
-        if (resp.status === 'ok') {
-          if (
-            resp.budgetItineraries.length > 0 &&
-            (stateRef.current.flyBudget.fareSource === 'live_serpapi' ||
-              stateRef.current.flyBudget.roundTripFarePerPerson === 0)
-          ) {
-            applyLiveFlightItinerary('budget', resp.budgetItineraries[0]);
-          }
-          if (
-            resp.standardItineraries.length > 0 &&
-            (stateRef.current.flyStandard.fareSource === 'live_serpapi' ||
-              stateRef.current.flyStandard.roundTripFarePerPerson === 0)
-          ) {
-            applyLiveFlightItinerary('standard', resp.standardItineraries[0]);
-          }
-        }
       } finally {
         if (active) setFlightsLoading(false);
       }
@@ -176,14 +185,141 @@ export function App() {
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     state.trip.originAirportIata,
     state.trip.destAirportIata,
     state.trip.startDate,
     state.trip.endDate,
     state.trip.travelers,
+    autoSerpStops,
   ]);
+
+  const handleSearchNonstopOnly = useCallback(async () => {
+    const current = stateRef.current;
+    const dep = current.trip.originAirportIata;
+    const arr = current.trip.destAirportIata;
+    if (!dep || !arr || !current.trip.startDate || !current.trip.endDate) return;
+
+    const key = `${dep}->${arr}|${current.trip.startDate}|${current.trip.endDate}|${current.trip.travelers}`;
+    setNonstopSearching(true);
+    try {
+      const resp = await fetchLiveFlights({
+        departureId: dep,
+        arrivalId: arr,
+        outboundDate: current.trip.startDate,
+        returnDate: current.trip.endDate,
+        adults: current.trip.travelers,
+        stops: 1,
+        maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+      });
+      setNonstopByKey((prev) => ({ ...prev, [key]: resp }));
+      setNonstopSearchedKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      setLastRefreshedAt(resp.fetchedAt);
+    } finally {
+      setNonstopSearching(false);
+    }
+  }, []);
+
+  const effectiveFlightsSelection = useMemo(() => {
+    const rawPool: LiveFlightItinerary[] = [];
+    const seen = new Set<string>();
+    const add = (list: LiveFlightItinerary[] | undefined) => {
+      if (!list) return;
+      for (const it of list) {
+        if (!seen.has(it.id)) {
+          seen.add(it.id);
+          rawPool.push(it);
+        }
+      }
+    };
+
+    if (flightsData?.status === 'ok') {
+      add(
+        flightsData.allItineraries && flightsData.allItineraries.length > 0
+          ? flightsData.allItineraries
+          : [...flightsData.budgetItineraries, ...flightsData.standardItineraries],
+      );
+    }
+
+    if (
+      maxStops === 0 &&
+      nonstopFlightsData?.status === 'ok' &&
+      nonstopFlightsData.departureId === state.trip.originAirportIata &&
+      nonstopFlightsData.arrivalId === state.trip.destAirportIata
+    ) {
+      add(
+        nonstopFlightsData.allItineraries && nonstopFlightsData.allItineraries.length > 0
+          ? nonstopFlightsData.allItineraries
+          : [...nonstopFlightsData.budgetItineraries, ...nonstopFlightsData.standardItineraries],
+      );
+    }
+
+    const slots = selectBudgetAndStandardSlots(rawPool, maxStops, DEFAULT_MAX_DURATION_MINUTES);
+    const baseResp =
+      flightsData?.status === 'ok'
+        ? flightsData
+        : nonstopFlightsData?.status === 'ok'
+          ? nonstopFlightsData
+          : flightsData;
+
+    const effectiveFlightsData: FlightsApiResponse | null = baseResp
+      ? {
+          ...baseResp,
+          stops: maxStops === 0 && nonstopFlightsData?.status === 'ok' ? 1 : autoSerpStops,
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+          budgetSlotNotice: slots.budgetSlotNotice,
+          budgetItineraries: slots.budgetItineraries,
+          standardItineraries: slots.standardItineraries,
+          allItineraries: slots.eligibleItineraries,
+        }
+      : null;
+
+    return { effectiveFlightsData, slots };
+  }, [
+    flightsData,
+    nonstopFlightsData,
+    maxStops,
+    autoSerpStops,
+    state.trip.originAirportIata,
+    state.trip.destAirportIata,
+  ]);
+
+  // Apply filtered Budget & Standard slots whenever live flight results or maxStops change
+  useEffect(() => {
+    const { effectiveFlightsData, slots } = effectiveFlightsSelection;
+    if (effectiveFlightsData?.status !== 'ok') return;
+
+    const current = stateRef.current;
+    if (
+      slots.selectedBudget &&
+      (current.flyBudget.fareSource === 'live_serpapi' ||
+        current.flyBudget.roundTripFarePerPerson === 0)
+    ) {
+      const sameBudget =
+        current.flyBudget.selectedItineraryId === slots.selectedBudget.id &&
+        current.flyBudget.roundTripFarePerPerson === slots.selectedBudget.farePerPersonUsd &&
+        (current.flyBudget.slotNotice ?? null) === (slots.budgetSlotNotice ?? null);
+      if (!sameBudget) {
+        applyLiveFlightItinerary('budget', slots.selectedBudget, {
+          slotNotice: slots.budgetSlotNotice,
+        });
+      }
+    }
+
+    if (
+      slots.selectedStandard &&
+      (current.flyStandard.fareSource === 'live_serpapi' ||
+        current.flyStandard.roundTripFarePerPerson === 0)
+    ) {
+      const sameStandard =
+        current.flyStandard.selectedItineraryId === slots.selectedStandard.id &&
+        current.flyStandard.roundTripFarePerPerson === slots.selectedStandard.farePerPersonUsd;
+      if (!sameStandard) {
+        applyLiveFlightItinerary('standard', slots.selectedStandard);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveFlightsSelection]);
 
   const multiOriginIataCsv = useMemo(() => {
     const resolved =
@@ -224,6 +360,8 @@ export function App() {
           returnDate: state.trip.endDate,
           adults: state.trip.travelers,
           travelClass: 1,
+          stops: autoSerpStops,
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (!active) return;
         setCheckedPairItineraries([]);
@@ -243,14 +381,17 @@ export function App() {
     state.trip.startDate,
     state.trip.endDate,
     state.trip.travelers,
+    autoSerpStops,
   ]);
 
   const handleCheckAirportPair = useCallback(
     async (originIata: string, destIata: string) => {
+      const current = stateRef.current;
+      const activeMaxStops = normalizeMaxStops(current.trip.maxStops);
       const pairKey = `${originIata}->${destIata}`;
+      const emptyKey = `${pairKey}|s${activeMaxStops}`;
       setCheckingPairKeys((prev) => (prev.includes(pairKey) ? prev : [...prev, pairKey]));
       try {
-        const current = stateRef.current;
         const resp = await fetchLiveFlights({
           departureId: originIata,
           arrivalId: destIata,
@@ -258,6 +399,8 @@ export function App() {
           returnDate: current.trip.endDate,
           adults: current.trip.travelers,
           travelClass: 1,
+          stops: maxStopsToSerpApiStops(activeMaxStops),
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         const returned =
           resp.allItineraries && resp.allItineraries.length > 0
@@ -282,7 +425,7 @@ export function App() {
             return next;
           });
         } else if (resp.status === 'ok') {
-          setCheckedEmptyPairs((prev) => (prev.includes(pairKey) ? prev : [...prev, pairKey]));
+          setCheckedEmptyPairs((prev) => (prev.includes(emptyKey) ? prev : [...prev, emptyKey]));
         }
       } finally {
         setCheckingPairKeys((prev) => prev.filter((k) => k !== pairKey));
@@ -323,8 +466,48 @@ export function App() {
         singleArr,
       );
     }
-    return out;
-  }, [pairFlightsData, checkedPairItineraries, flightsData]);
+    if (nonstopFlightsData?.status === 'ok') {
+      const nsDep = nonstopFlightsData.departureId.includes(',')
+        ? undefined
+        : nonstopFlightsData.departureId;
+      const nsArr = nonstopFlightsData.arrivalId.includes(',')
+        ? undefined
+        : nonstopFlightsData.arrivalId;
+      addList(
+        nonstopFlightsData.allItineraries && nonstopFlightsData.allItineraries.length > 0
+          ? nonstopFlightsData.allItineraries
+          : [...nonstopFlightsData.budgetItineraries, ...nonstopFlightsData.standardItineraries],
+        nsDep,
+        nsArr,
+      );
+    }
+    return filterItinerariesByStopCap(out, maxStops, DEFAULT_MAX_DURATION_MINUTES);
+  }, [pairFlightsData, checkedPairItineraries, flightsData, nonstopFlightsData, maxStops]);
+
+  const activeCheckedEmptyPairs = useMemo(() => {
+    const suffix = `|s${maxStops}`;
+    return checkedEmptyPairs
+      .filter((key) => key.endsWith(suffix))
+      .map((key) => key.slice(0, -suffix.length));
+  }, [checkedEmptyPairs, maxStops]);
+
+  const hasNonstopForSelectedPair = useMemo(
+    () => effectiveFlightsSelection.slots.eligibleItineraries.some((it) => it.stops === 0),
+    [effectiveFlightsSelection],
+  );
+  const nonstopAlreadySearched = Boolean(
+    selectedPairSearchKey && nonstopSearchedKeys.includes(selectedPairSearchKey),
+  );
+  const flightsConfigured = Boolean(
+    flightsData?.configured || pairFlightsData?.configured || nonstopFlightsData?.configured,
+  );
+  const canSearchNonstopOnly =
+    maxStops === 0 &&
+    flightsConfigured &&
+    !flightsLoading &&
+    !hasNonstopForSelectedPair &&
+    !nonstopAlreadySearched &&
+    Boolean(state.trip.originAirportIata && state.trip.destAirportIata);
 
   // Re-sync live hotels whenever destination, dates, or party size changes
   useEffect(() => {
@@ -369,10 +552,18 @@ export function App() {
 
   const handleRefreshAllLive = useCallback(
     async (force = true) => {
-      if (force) clearLiveBrowserCache();
+      if (force) {
+        clearLiveBrowserCache();
+        setNonstopByKey({});
+        setNonstopSearchedKeys([]);
+        setCheckedPairItineraries([]);
+        setCheckedEmptyPairs([]);
+      }
       setIsRefreshingAll(true);
       try {
         const current = stateRef.current;
+        const currentMaxStops = normalizeMaxStops(current.trip.maxStops);
+        const refreshStops: SerpApiStopsParam = currentMaxStops === 2 ? 3 : 2;
         const [routeRes, gasRes, flightsRes, hotelsRes] = await Promise.all([
           fetchLiveRoute({
             origin: current.trip.origin,
@@ -392,6 +583,8 @@ export function App() {
                 outboundDate: current.trip.startDate,
                 returnDate: current.trip.endDate,
                 adults: current.trip.travelers,
+                stops: refreshStops,
+                maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
                 forceRefresh: force,
               })
             : Promise.resolve(null),
@@ -432,14 +625,6 @@ export function App() {
 
         if (flightsRes) {
           setFlightsData(flightsRes);
-          if (flightsRes.status === 'ok') {
-            if (flightsRes.budgetItineraries.length > 0) {
-              applyLiveFlightItinerary('budget', flightsRes.budgetItineraries[0]);
-            }
-            if (flightsRes.standardItineraries.length > 0) {
-              applyLiveFlightItinerary('standard', flightsRes.standardItineraries[0]);
-            }
-          }
         }
 
         if (hotelsRes) {
@@ -480,7 +665,10 @@ export function App() {
             pairRankLoading={pairFlightsLoading}
             pairRankConfigured={pairFlightsData?.configured ?? flightsData?.configured ?? false}
             checkingPairKeys={checkingPairKeys}
-            checkedEmptyPairs={checkedEmptyPairs}
+            checkedEmptyPairs={activeCheckedEmptyPairs}
+            canSearchNonstopOnly={canSearchNonstopOnly}
+            nonstopSearching={nonstopSearching}
+            onSearchNonstopOnly={handleSearchNonstopOnly}
             onCheckAirportPair={handleCheckAirportPair}
             onApplyFlightItinerary={applyLiveFlightItinerary}
             onUpdateTrip={updateTrip}
@@ -498,11 +686,15 @@ export function App() {
           <Tab2CostEngine
             state={state}
             results={results}
-            flightsData={flightsData}
+            flightsData={effectiveFlightsSelection.effectiveFlightsData}
             flightsLoading={flightsLoading}
+            canSearchNonstopOnly={canSearchNonstopOnly}
+            nonstopSearching={nonstopSearching}
+            onSearchNonstopOnly={handleSearchNonstopOnly}
             activeModeTab={activeCompareModeTab}
             onSelectModeTab={setActiveCompareModeTab}
             onChooseMode={setChosenMode}
+            onUpdateTrip={updateTrip}
             onUpdateDrive={updateDrive}
             onUpdateFlyBudget={updateFlyBudget}
             onUpdateFlyStandard={updateFlyStandard}
