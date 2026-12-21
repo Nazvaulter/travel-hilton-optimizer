@@ -95,7 +95,7 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
     expect(lowest.mode).toBe('fly_standard');
 
     expect(formatCompactTradeoffLabel(standard, lowest, drive)).toBe('Cheaper & faster');
-    expect(formatCompactTradeoffLabel(budget, lowest, drive)).toBe('+$147/hr saved');
+    expect(formatCompactTradeoffLabel(budget, lowest, drive)).toBe('+$147/hr to save 1.8h');
     expect(formatCompactTradeoffLabel(drive, lowest, drive)).toBe('+$151 · ~21h slower');
 
     const standardRow = buildTimeTradeoffRow(standard, lowest, drive, 4);

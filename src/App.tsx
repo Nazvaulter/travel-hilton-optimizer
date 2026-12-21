@@ -15,6 +15,7 @@ import {
   fetchLiveHotels,
   fetchLiveQuotaStatus,
   fetchLiveRoute,
+  refreshLiveTripData,
 } from './services/liveDataClient';
 import { useOptimizerState } from './state/useOptimizerState';
 import type {
@@ -127,6 +128,7 @@ export function App() {
     updateHilton,
     updateYtd,
     resetToDefaults,
+    loadSnapshotState,
     importStateFromJson,
   } = useOptimizerState();
 
@@ -654,52 +656,35 @@ export function App() {
     !nonstopAlreadySearched &&
     Boolean(state.trip.originAirportIata && state.trip.destAirportIata);
 
-  // Re-sync live hotels whenever destination, dates, or party size changes
-  useEffect(() => {
-    const dest = state.trip.destination.trim();
-    if (!dest || !state.trip.startDate || !state.trip.endDate) return;
+  // On-demand Google Hotels check (decoupled from mount & Refresh Live Data to save SerpApi credits)
+  const handleCheckHotelRates = useCallback(async () => {
+    const current = stateRef.current;
+    const dest = current.trip.destination.trim();
+    if (!dest || !current.trip.startDate || !current.trip.endDate) return;
 
-    let active = true;
-    const syncHotels = async () => {
-      setHotelsLoading(true);
-      try {
-        const resp = await fetchLiveHotels({
-          destination: dest,
-          checkInDate: state.trip.startDate,
-          checkOutDate: state.trip.endDate,
-          adults: state.trip.travelers,
-        });
-        if (!active) return;
-        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
-          recordQuotaExceeded(resp);
-          setHotelsData((prev) => (prev?.status === 'ok' ? prev : resp));
-        } else {
-          setHotelsData(resp);
-          if (
-            resp.status === 'ok' &&
-            resp.properties.length > 0 &&
-            (stateRef.current.hilton.rateSource === 'live_serpapi' ||
-              !stateRef.current.hilton.selectedPropertyName)
-          ) {
-            applyLiveHotelProperty(resp.properties[0]);
-          }
+    setHotelsLoading(true);
+    try {
+      const resp = await fetchLiveHotels({
+        destination: dest,
+        checkInDate: current.trip.startDate,
+        checkOutDate: current.trip.endDate,
+        adults: current.trip.travelers,
+      });
+      if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+        recordQuotaExceeded(resp);
+        setHotelsData((prev) => (prev?.status === 'ok' ? prev : resp));
+      } else {
+        setHotelsData(resp);
+        if (resp.status === 'ok' && resp.properties.length > 0) {
+          applyLiveHotelProperty(resp.properties[0]);
         }
-        void syncQuotaReadout(false);
-      } finally {
-        if (active) setHotelsLoading(false);
       }
-    };
-    void syncHotels();
-    return () => {
-      active = false;
-    };
+      void syncQuotaReadout(false);
+    } finally {
+      setHotelsLoading(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    state.trip.destination,
-    state.trip.startDate,
-    state.trip.endDate,
-    state.trip.travelers,
-  ]);
+  }, [recordQuotaExceeded, syncQuotaReadout]);
 
   const handleRefreshAllLive = useCallback(
     async (force = true) => {
@@ -713,40 +698,20 @@ export function App() {
       setIsRefreshingAll(true);
       try {
         const current = stateRef.current;
-        const currentMaxStops = normalizeMaxStops(current.trip.maxStops);
-        const refreshStops: SerpApiStopsParam = currentMaxStops === 2 ? 3 : 2;
-        const [routeRes, gasRes, flightsRes, hotelsRes] = await Promise.all([
-          fetchLiveRoute({
-            origin: current.trip.origin,
-            destination: current.trip.destination,
-            forceRefresh: force,
-          }),
-          fetchLiveGas({
-            originState: current.trip.originState ?? null,
-            destState: current.trip.destState ?? null,
-            fuelGrade: current.assumptions.fuelGrade ?? 'regular',
-            forceRefresh: force,
-          }),
-          current.trip.originAirportIata && current.trip.destAirportIata
-            ? fetchLiveFlights({
-                departureId: current.trip.originAirportIata,
-                arrivalId: current.trip.destAirportIata,
-                outboundDate: current.trip.startDate,
-                returnDate: current.trip.endDate,
-                adults: current.trip.travelers,
-                stops: refreshStops,
-                maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
-                forceRefresh: force,
-              })
-            : Promise.resolve(null),
-          fetchLiveHotels({
-            destination: current.trip.destination,
-            checkInDate: current.trip.startDate,
-            checkOutDate: current.trip.endDate,
-            adults: current.trip.travelers,
-            forceRefresh: force,
-          }),
-        ]);
+        const { routeRes, gasRes, flightsRes } = await refreshLiveTripData({
+          origin: current.trip.origin,
+          destination: current.trip.destination,
+          originState: current.trip.originState ?? null,
+          destState: current.trip.destState ?? null,
+          fuelGrade: current.assumptions.fuelGrade ?? 'regular',
+          originAirportIata: current.trip.originAirportIata,
+          destAirportIata: current.trip.destAirportIata,
+          startDate: current.trip.startDate,
+          endDate: current.trip.endDate,
+          travelers: current.trip.travelers,
+          maxStops: current.trip.maxStops,
+          forceRefresh: force,
+        });
 
         if (routeRes) {
           updateTrip({
@@ -783,18 +748,6 @@ export function App() {
           }
         }
 
-        if (hotelsRes) {
-          if (hotelsRes.status === 'quota_reached' || hotelsRes.code === 'WEEKLY_QUOTA_REACHED') {
-            recordQuotaExceeded(hotelsRes);
-            setHotelsData((prev) => (prev?.status === 'ok' ? prev : hotelsRes));
-          } else {
-            setHotelsData(hotelsRes);
-            if (hotelsRes.status === 'ok' && hotelsRes.properties.length > 0) {
-              applyLiveHotelProperty(hotelsRes.properties[0]);
-            }
-          }
-        }
-
         setLastRefreshedAt(new Date().toISOString());
         void syncQuotaReadout(true);
       } finally {
@@ -802,7 +755,7 @@ export function App() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [recordQuotaExceeded, syncQuotaReadout],
   );
 
   return (
@@ -840,6 +793,7 @@ export function App() {
             onUpdateDrive={updateDrive}
             onUpdateFlyBudget={updateFlyBudget}
             onUpdateFlyStandard={updateFlyStandard}
+            onLoadSnapshot={loadSnapshotState}
             onResetDefaults={resetToDefaults}
             onRefreshLive={handleRefreshAllLive}
           />
@@ -874,6 +828,7 @@ export function App() {
             hotelsData={hotelsData}
             hotelsLoading={hotelsLoading}
             quotaNotice={quotaNotice}
+            onCheckHotelRates={handleCheckHotelRates}
             onUpdateHilton={updateHilton}
             onApplyHotelProperty={applyLiveHotelProperty}
             onUpdateYtd={updateYtd}

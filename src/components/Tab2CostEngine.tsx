@@ -63,11 +63,18 @@ interface Tab2CostEngineProps {
   onGoToTab: (tab: 'setup' | 'hilton' | 'summary') => void;
 }
 
-function getPriceBadgeLabel(level?: string | null): string | null {
-  if (level === 'low') return 'GOOGLE: LOW';
-  if (level === 'typical') return 'GOOGLE: TYPICAL';
-  if (level === 'high') return 'GOOGLE: HIGH';
+function getPriceBadgeInfo(level?: string | null): { label: string; className: string } | null {
+  if (level === 'low') return { label: 'Price Level: Low', className: 'text-savings' };
+  if (level === 'typical') return { label: 'Price Level: Typical', className: 'text-navy' };
+  if (level === 'high') return { label: 'Price Level: High', className: 'text-danger' };
   return null;
+}
+
+function formatTypicalRangeLabel(range?: [number, number] | null): string | null {
+  if (!range || range.length < 2) return null;
+  const [low, high] = range;
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || high <= 0) return null;
+  return `Typical range: ${formatUsd(low, 0)}–${formatUsd(high, 0)}`;
 }
 
 export function Tab2CostEngine({
@@ -180,6 +187,11 @@ export function Tab2CostEngine({
     if (col.mode === 'drive') {
       const parts: string[] = [];
       if (drive.tollsUsd > 0) parts.push(`${formatUsd(drive.tollsUsd)} tolls`);
+      if (drive.includeEnRouteStop) {
+        parts.push(
+          `${formatUsd((drive.enRouteHotelUsd + drive.enRouteMealsUsd) * 2)} stopovers`,
+        );
+      }
       if (drive.dailyDestinationParkingUsd > 0) {
         parts.push(`${formatUsd(trip.nights * drive.dailyDestinationParkingUsd)} park`);
       }
@@ -286,13 +298,18 @@ export function Tab2CostEngine({
         bucket === 'budget'
           ? (budgetCol.budgetSlotNotice ?? flightsData.budgetSlotNotice)
           : null;
+      const priceBadge = getPriceBadgeInfo(flightsData.priceInsights?.priceLevel);
+      const typicalRangeText = formatTypicalRangeLabel(
+        flightsData.priceInsights?.typicalPriceRangeTotalUsd,
+      );
       return (
         <div className="itinerary-picker" style={{ marginBottom: '1rem' }}>
           <div className="itinerary-picker-head">
             <span className="provenance-tag">LIVE · GOOGLE FLIGHTS ({airportPairLabel})</span>
-            {getPriceBadgeLabel(flightsData.priceInsights?.priceLevel) ? (
-              <span className="provenance-tag text-navy">
-                {getPriceBadgeLabel(flightsData.priceInsights?.priceLevel)}
+            {priceBadge || typicalRangeText ? (
+              <span className="provenance-tag tabular-nums" style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                {priceBadge ? <span className={priceBadge.className}>{priceBadge.label}</span> : null}
+                {typicalRangeText ? <span>{typicalRangeText}</span> : null}
               </span>
             ) : null}
           </div>
@@ -522,6 +539,45 @@ export function Tab2CostEngine({
             )}
           </div>
         </div>
+
+        {flightsData?.status === 'ok' && flightsData.priceInsights ? (
+          (() => {
+            const badge = getPriceBadgeInfo(flightsData.priceInsights.priceLevel);
+            const typicalRangeText = formatTypicalRangeLabel(
+              flightsData.priceInsights.typicalPriceRangeTotalUsd,
+            );
+            if (!badge && !typicalRangeText) return null;
+            return (
+              <div
+                id="compare-price-insights"
+                className="price-insights-strip tabular-nums"
+                aria-label="Google Flights price insights"
+              >
+                <span className="provenance-tag">GOOGLE FLIGHTS INSIGHTS ({airportPairLabel})</span>
+                <div className="price-insights-values">
+                  {badge ? (
+                    <strong className={badge.className} style={{ fontSize: '0.8125rem' }}>
+                      {badge.label}
+                    </strong>
+                  ) : null}
+                  {typicalRangeText ? (
+                    <span className="field-hint">{typicalRangeText}</span>
+                  ) : null}
+                  <a
+                    id="link-compare-track-flights"
+                    className="external-rate-link"
+                    style={{ fontSize: '0.78rem' }}
+                    href={googleFlightsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Track on Google Flights -&gt;
+                  </a>
+                </div>
+              </div>
+            );
+          })()
+        ) : null}
 
         <table className="compare-matrix-table tabular-nums">
           <thead>
@@ -913,8 +969,12 @@ export function Tab2CostEngine({
 
                 <div className="toggle-row">
                   <div className="toggle-label-group">
-                    <span className="toggle-title">En-Route Overnight Stop</span>
-                    <span className="toggle-desc">Multi-day highway hotel &amp; meals</span>
+                    <span className="toggle-title">+1 Overnight Stop Each Way</span>
+                    <span className="toggle-desc">
+                      {drive.includeEnRouteStop
+                        ? `2 nights RT (${formatUsd(drive.enRouteHotelUsd * 2)} lodging + ${formatUsd(drive.enRouteMealsUsd * 2)} meals)`
+                        : 'Optional 1 night outbound + 1 night return'}
+                    </span>
                   </div>
                   <button
                     id="toggle-drive-enroute"
@@ -934,7 +994,10 @@ export function Tab2CostEngine({
                   <>
                     <div className="ledger-row">
                       <label className="ledger-row-label" htmlFor="input-drive-enroute-hotel">
-                        <span>En-Route Hotel</span>
+                        <span>Nightly Stopover Lodging (×2 RT)</span>
+                        <span className="ledger-row-sub">
+                          {formatUsd(drive.enRouteHotelUsd * 2)} round-trip · 3x Surpass
+                        </span>
                       </label>
                       <NumericInput
                         id="input-drive-enroute-hotel"
@@ -946,7 +1009,10 @@ export function Tab2CostEngine({
                     </div>
                     <div className="ledger-row">
                       <label className="ledger-row-label" htmlFor="input-drive-enroute-meals">
-                        <span>En-Route Meals (6x Dining)</span>
+                        <span>Meals per Overnight Stop (×2 RT)</span>
+                        <span className="ledger-row-sub">
+                          {formatUsd(drive.enRouteMealsUsd * 2)} round-trip · 6x Dining
+                        </span>
                       </label>
                       <NumericInput
                         id="input-drive-enroute-meals"

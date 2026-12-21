@@ -25,6 +25,7 @@ interface Tab3HiltonEngineProps {
   hotelsData: HotelsApiResponse | null;
   hotelsLoading: boolean;
   quotaNotice?: SerpQuotaExceededPayload | null;
+  onCheckHotelRates: () => Promise<void>;
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onApplyHotelProperty: (property: LiveHotelProperty) => void;
   onUpdateYtd: (patch: Partial<YtdStatusInputs>) => void;
@@ -39,6 +40,7 @@ export function Tab3HiltonEngine({
   hotelsData,
   hotelsLoading,
   quotaNotice,
+  onCheckHotelRates,
   onUpdateHilton,
   onApplyHotelProperty,
   onUpdateYtd,
@@ -96,19 +98,30 @@ export function Tab3HiltonEngine({
         </div>
       </div>
 
-      {/* Live Google Hotels Property Selector */}
+      {/* On-Demand Google Hotels Property Selector (Manual/Catalog-First) */}
       <section className="sub-section">
         <div className="sub-section-head">
           <h3 className="sub-section-title">Local Hilton Properties ({trip.destination})</h3>
-          <a
-            id="link-hilton-rates"
-            className="external-rate-link"
-            href={hiltonRatesUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Check Points &amp; Member Rate on Hilton.com -&gt;
-          </a>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <button
+              id="btn-check-hotel-rate"
+              type="button"
+              className="btn btn-sm"
+              disabled={hotelsLoading || !trip.destination.trim()}
+              onClick={() => void onCheckHotelRates()}
+            >
+              {hotelsLoading ? 'Checking Hotel Rates...' : 'Check Hotel Rate'}
+            </button>
+            <a
+              id="link-hilton-rates"
+              className="external-rate-link"
+              href={hiltonRatesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Check Points &amp; Member Rate on Hilton.com -&gt;
+            </a>
+          </div>
         </div>
 
         {hotelsLoading ? (
@@ -167,11 +180,11 @@ export function Tab3HiltonEngine({
             <span className="provenance-tag">
               {hilton.rateSource === 'live_serpapi'
                 ? 'LIVE · GOOGLE HOTELS'
-                : 'MANUAL · SET SERPAPI_KEY FOR LIVE GOOGLE HOTELS'}
+                : 'CATALOG / MANUAL-FIRST · SAVES SERPAPI CREDITS'}
             </span>
             <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-              Without `SERPAPI_KEY`, select your Hilton brand below and enter your quoted cash or
-              points rate from Hilton.com.
+              Live hotel lookups are on-demand so Refresh Live Data spends SerpApi credits only on
+              flights. Select your Hilton brand and rate below, or click Check Hotel Rate above.
             </p>
           </div>
         )}

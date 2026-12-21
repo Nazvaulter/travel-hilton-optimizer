@@ -440,6 +440,10 @@ export function useOptimizerState() {
     setState(createDefaultOptimizerState());
   };
 
+  const loadSnapshotState = (snapshotState: OptimizerState) => {
+    setState(mergeWithDefaultState(snapshotState));
+  };
+
   const importStateFromJson = (jsonText: string): { ok: boolean; message: string } => {
     try {
       const parsed = JSON.parse(jsonText);
@@ -470,6 +474,7 @@ export function useOptimizerState() {
     updateHilton,
     updateYtd,
     resetToDefaults,
+    loadSnapshotState,
     importStateFromJson,
   };
 }

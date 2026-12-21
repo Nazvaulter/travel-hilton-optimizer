@@ -362,6 +362,24 @@ export async function queryFlightsProxy(params: {
 
     const slots = selectBudgetAndStandardSlots(parsedOptions, maxAllowedStops, maxDurationMinutes);
 
+    const typicalRange: [number, number] | null =
+      Array.isArray(insights?.typical_price_range) &&
+      insights.typical_price_range.length >= 2 &&
+      Number.isFinite(Number(insights.typical_price_range[0])) &&
+      Number.isFinite(Number(insights.typical_price_range[1])) &&
+      Number(insights.typical_price_range[0]) > 0 &&
+      Number(insights.typical_price_range[1]) > 0
+        ? [
+            Math.round(Number(insights.typical_price_range[0])),
+            Math.round(Number(insights.typical_price_range[1])),
+          ]
+        : null;
+
+    const lowestInsightPrice =
+      Number.isFinite(Number(insights?.lowest_price)) && Number(insights?.lowest_price) > 0
+        ? Math.round(Number(insights?.lowest_price))
+        : undefined;
+
     const result: FlightsApiResponse = {
       configured: true,
       status: 'ok',
@@ -376,20 +394,14 @@ export async function queryFlightsProxy(params: {
       stops: serpStops,
       maxDurationMinutes,
       budgetSlotNotice: slots.budgetSlotNotice,
-      priceInsights: insights
-        ? {
-            lowestPriceTotalUsd: Number.isFinite(Number(insights.lowest_price))
-              ? Number(insights.lowest_price)
-              : undefined,
-            priceLevel,
-            typicalPriceRangeTotalUsd: Array.isArray(insights.typical_price_range)
-              ? [
-                  Number(insights.typical_price_range[0]) || 0,
-                  Number(insights.typical_price_range[1]) || 0,
-                ]
-              : null,
-          }
-        : null,
+      priceInsights:
+        insights && (lowestInsightPrice !== undefined || priceLevel !== null || typicalRange !== null)
+          ? {
+              lowestPriceTotalUsd: lowestInsightPrice,
+              priceLevel,
+              typicalPriceRangeTotalUsd: typicalRange,
+            }
+          : null,
       budgetItineraries: slots.budgetItineraries,
       standardItineraries: slots.standardItineraries,
       allItineraries: slots.eligibleItineraries.slice(0, 40),

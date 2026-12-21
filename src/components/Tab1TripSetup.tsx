@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HILTON_2026_POLICY_FLAGS } from '../constants/hilton2026';
 import { findNearestAirports, resolveLocalPlaceFallback } from '../data/usAirports';
-import { buildAaaGasPricesUrl } from '../services/deepLinks';
+import { buildAaaGasPricesUrl, buildGoogleFlightsUrl } from '../services/deepLinks';
 import {
   estimateAirportGroundTransferHoursRT,
   fetchLiveGas,
@@ -28,6 +28,14 @@ import {
   formatNoMatchingFlightsLabel,
   normalizeMaxStops,
 } from '../utils/flightStopFilter';
+import {
+  MAX_SAVED_SNAPSHOTS,
+  deleteTripSnapshot,
+  loadTripSnapshots,
+  sanitizeSnapshotStateForLoad,
+  saveTripSnapshot,
+  type SavedTripSnapshot,
+} from '../utils/tripSnapshots';
 import { formatCpp, formatUsd } from '../utils/formatters';
 import { NumericInput } from './NumericInput';
 
@@ -53,6 +61,7 @@ interface Tab1TripSetupProps {
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
   onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
+  onLoadSnapshot: (snapshotState: OptimizerState) => void;
   onResetDefaults: () => void;
   onRefreshLive: (force?: boolean) => Promise<void>;
 }
@@ -82,6 +91,7 @@ export function Tab1TripSetup({
   onUpdateDrive,
   onUpdateFlyBudget,
   onUpdateFlyStandard,
+  onLoadSnapshot,
   onResetDefaults,
   onRefreshLive,
 }: Tab1TripSetupProps) {
@@ -91,6 +101,9 @@ export function Tab1TripSetup({
   const [isRouting, setIsRouting] = useState(false);
   const [isRefreshingGas, setIsRefreshingGas] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [snapshots, setSnapshots] = useState<SavedTripSnapshot[]>(() => loadTripSnapshots());
+  const [snapshotName, setSnapshotName] = useState('');
+  const [snapshotStatus, setSnapshotStatus] = useState<string | null>(null);
 
   const blurDebounceRef = useRef<number | null>(null);
   const lastRoutedPairRef = useRef<string>('');
@@ -673,9 +686,9 @@ export function Tab1TripSetup({
                         ) : null}
                       </button>
 
-                      {row.estDoorToDoorTotalUsd === null ? (
-                        <div className="pair-row-action">
-                          {pairRankConfigured && !wasCheckedEmpty ? (
+                      <div className="pair-row-action">
+                        {row.estDoorToDoorTotalUsd === null ? (
+                          pairRankConfigured && !wasCheckedEmpty ? (
                             <button
                               id={`btn-check-pair-${row.originIata}-${row.destIata}`}
                               type="button"
@@ -689,9 +702,26 @@ export function Tab1TripSetup({
                             <span className="pair-unpriced-label">
                               {wasCheckedEmpty ? 'No fares' : 'Manual'}
                             </span>
-                          )}
-                        </div>
-                      ) : null}
+                          )
+                        ) : null}
+                        <a
+                          id={`link-track-pair-${row.originIata}-${row.destIata}`}
+                          className="pair-track-link"
+                          href={buildGoogleFlightsUrl({
+                            originIata: row.originIata,
+                            destIata: row.destIata,
+                            startDate: trip.startDate,
+                            endDate: trip.endDate,
+                            nights: trip.nights,
+                            travelers: trip.travelers,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Track ${row.originIata} to ${row.destIata} on Google Flights`}
+                        >
+                          Track on Google Flights
+                        </a>
+                      </div>
                     </div>
                   );
                 })}
@@ -906,6 +936,70 @@ export function Tab1TripSetup({
               suffix="MPG"
               onChange={(val) => onUpdateAssumptions({ vehicleMpg: Math.max(1, val) })}
             />
+          </div>
+
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <div className="paper-panel" style={{ padding: '0.75rem 0.95rem' }}>
+              <div className="toggle-row" style={{ paddingTop: 0, borderBottom: drive.includeEnRouteStop ? undefined : 'none', paddingBottom: drive.includeEnRouteStop ? '0.55rem' : 0 }}>
+                <div className="toggle-label-group">
+                  <span className="toggle-title">+1 overnight stop each way (Drive)</span>
+                  <span className="toggle-desc tabular-nums">
+                    {drive.includeEnRouteStop
+                      ? `Adds 2 nights RT: ${formatUsd(drive.enRouteHotelUsd * 2)} lodging + ${formatUsd(drive.enRouteMealsUsd * 2)} meals = +${formatUsd((drive.enRouteHotelUsd + drive.enRouteMealsUsd) * 2)} Drive cash`
+                      : 'Optional highway hotel + meal stopover on outbound and return legs'}
+                  </span>
+                </div>
+                <button
+                  id="toggle-setup-drive-stopover"
+                  type="button"
+                  role="switch"
+                  aria-checked={drive.includeEnRouteStop}
+                  className={`switch-btn ${drive.includeEnRouteStop ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateDrive({ includeEnRouteStop: !drive.includeEnRouteStop })
+                  }
+                >
+                  <span className="switch-thumb" />
+                </button>
+              </div>
+
+              {drive.includeEnRouteStop ? (
+                <div className="grid-2" style={{ gap: '0.75rem', marginTop: '0.6rem' }}>
+                  <div className="field">
+                    <label className="field-label" htmlFor="input-setup-stopover-hotel">
+                      Nightly Lodging (each way)
+                      <span className="field-hint tabular-nums">
+                        {formatUsd(drive.enRouteHotelUsd * 2)} RT
+                      </span>
+                    </label>
+                    <NumericInput
+                      id="input-setup-stopover-hotel"
+                      value={drive.enRouteHotelUsd}
+                      min={0}
+                      prefix="$"
+                      suffix="/nt"
+                      onChange={(val) => onUpdateDrive({ enRouteHotelUsd: val })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="input-setup-stopover-meals">
+                      Meal Estimate (each way)
+                      <span className="field-hint tabular-nums">
+                        {formatUsd(drive.enRouteMealsUsd * 2)} RT
+                      </span>
+                    </label>
+                    <NumericInput
+                      id="input-setup-stopover-meals"
+                      value={drive.enRouteMealsUsd}
+                      min={0}
+                      prefix="$"
+                      suffix="/stop"
+                      onChange={(val) => onUpdateDrive({ enRouteMealsUsd: val })}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </section>
@@ -1189,6 +1283,99 @@ export function Tab1TripSetup({
             </div>
           </div>
         ) : null}
+      </section>
+
+      {/* Saved Trip Snapshots (localStorage, 0 API credits) */}
+      <section className="sub-section" id="saved-trip-snapshots">
+        <div className="sub-section-head">
+          <h3 className="sub-section-title">Saved Trip Snapshots</h3>
+          <span className="sub-section-caption tabular-nums">
+            {snapshots.length}/{MAX_SAVED_SNAPSHOTS} saved locally · 0 API credits
+          </span>
+        </div>
+
+        <div className="snapshot-save-row">
+          <input
+            id="input-snapshot-name"
+            type="text"
+            className="input-control"
+            placeholder={`Scenario name (default: ${trip.tripName || `${trip.origin} to ${trip.destination}`})`}
+            value={snapshotName}
+            onChange={(e) => setSnapshotName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const updated = saveTripSnapshot({ name: snapshotName, state });
+                setSnapshots(updated);
+                setSnapshotName('');
+                setSnapshotStatus(`Saved "${updated[0]?.name ?? 'Snapshot'}".`);
+              }
+            }}
+          />
+          <button
+            id="btn-save-snapshot"
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              const updated = saveTripSnapshot({ name: snapshotName, state });
+              setSnapshots(updated);
+              setSnapshotName('');
+              setSnapshotStatus(`Saved "${updated[0]?.name ?? 'Snapshot'}".`);
+            }}
+          >
+            Save Snapshot
+          </button>
+        </div>
+
+        {snapshotStatus ? (
+          <div className="field-hint" style={{ marginTop: '-0.35rem' }}>
+            {snapshotStatus}
+          </div>
+        ) : null}
+
+        {snapshots.length > 0 ? (
+          <div className="snapshot-list" role="list">
+            {snapshots.map((snap) => (
+              <div key={snap.id} role="listitem" className="snapshot-row">
+                <div className="snapshot-row-main">
+                  <strong className="snapshot-name">{snap.name}</strong>
+                  <span className="snapshot-meta tabular-nums">
+                    {snap.summary} · Saved {new Date(snap.savedAt).toLocaleDateString()}
+                  </span>
+                </div>
+                <div className="snapshot-row-actions">
+                  <button
+                    id={`btn-load-snapshot-${snap.id}`}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      onLoadSnapshot(sanitizeSnapshotStateForLoad(snap));
+                      setSnapshotStatus(`Loaded "${snap.name}".`);
+                    }}
+                  >
+                    Load
+                  </button>
+                  <button
+                    id={`btn-delete-snapshot-${snap.id}`}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const updated = deleteTripSnapshot(snap.id);
+                      setSnapshots(updated);
+                      setSnapshotStatus(`Deleted "${snap.name}".`);
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="field-hint" style={{ margin: 0 }}>
+            Save named trip scenarios locally to compare routes, stopovers, or date windows without
+            re-spending live search quota.
+          </p>
+        )}
       </section>
     </div>
   );

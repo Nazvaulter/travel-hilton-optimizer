@@ -10,8 +10,10 @@ import type {
 import { computeRegionalFallbackGasPrice } from './gasPriceService';
 import { calculateRouteBetweenPlaces } from './locationRouteService';
 import {
+  DEFAULT_MAX_DURATION_MINUTES,
   filterItinerariesByStopCap,
   normalizeMaxDurationMinutes,
+  normalizeMaxStops,
   normalizeSerpApiStops,
   serpApiStopsToMaxStops,
 } from '../utils/flightStopFilter';
@@ -498,4 +500,71 @@ export async function fetchLiveQuotaStatus(params?: {
     // Non-critical status readout
   }
   return null;
+}
+
+/**
+ * Refreshes live route, gas, and flight data ONLY — intentionally skips /api/hotels
+ * so Refresh Live Data spends SerpApi credits strictly on flights.
+ */
+export async function refreshLiveTripData(params: {
+  origin: string;
+  destination: string;
+  originState: string | null;
+  destState: string | null;
+  fuelGrade: FuelGrade;
+  originAirportIata?: string;
+  destAirportIata?: string;
+  startDate: string;
+  endDate: string;
+  travelers: 1 | 2;
+  maxStops?: number;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<{
+  routeRes: RouteApiResponse | null;
+  gasRes: GasApiResponse;
+  flightsRes: FlightsApiResponse | null;
+}> {
+  const activeMaxStops = normalizeMaxStops(params.maxStops);
+  const refreshStops = activeMaxStops === 2 ? 3 : 2;
+  const force = params.forceRefresh ?? true;
+
+  const [routeRes, gasRes, flightsRes] = await Promise.all([
+    fetchLiveRoute({
+      origin: params.origin,
+      destination: params.destination,
+      forceRefresh: force,
+      fetchImpl: params.fetchImpl,
+      storage: params.storage,
+      nowMs: params.nowMs,
+    }),
+    fetchLiveGas({
+      originState: params.originState,
+      destState: params.destState,
+      fuelGrade: params.fuelGrade,
+      forceRefresh: force,
+      fetchImpl: params.fetchImpl,
+      storage: params.storage,
+      nowMs: params.nowMs,
+    }),
+    params.originAirportIata && params.destAirportIata
+      ? fetchLiveFlights({
+          departureId: params.originAirportIata,
+          arrivalId: params.destAirportIata,
+          outboundDate: params.startDate,
+          returnDate: params.endDate,
+          adults: params.travelers,
+          stops: refreshStops,
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+          forceRefresh: force,
+          fetchImpl: params.fetchImpl,
+          storage: params.storage,
+          nowMs: params.nowMs,
+        })
+      : Promise.resolve(null),
+  ]);
+
+  return { routeRes, gasRes, flightsRes };
 }

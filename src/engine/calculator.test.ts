@@ -424,4 +424,46 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       6,
     );
   });
+
+  it('adds "+1 overnight stop each way" (2 nights lodging + 2 meal stops RT) to Drive cash, net cost, Surpass spend, and break-even fares', () => {
+    const baseState = cloneDefaultState();
+    baseState.drive.includeEnRouteStop = false;
+    baseState.drive.enRouteHotelUsd = 140;
+    baseState.drive.enRouteMealsUsd = 60;
+    baseState.assumptions.pointValuationUsd = 0.005;
+
+    const withoutStop = calculateOptimizerResults(baseState);
+
+    const stopoverState = structuredClone(baseState);
+    stopoverState.drive.includeEnRouteStop = true;
+    const withStop = calculateOptimizerResults(stopoverState);
+
+    // 2 nights RT: 2 * $140 = $280 lodging + 2 * $60 = $120 meals -> +$400 cash & card spend
+    expect(withStop.columns.drive.grossCashOutOfPocketUsd).toBeCloseTo(
+      withoutStop.columns.drive.grossCashOutOfPocketUsd + 400,
+      4,
+    );
+    expect(withStop.columns.drive.postCreditCashOutOfPocketUsd).toBeCloseTo(
+      withoutStop.columns.drive.postCreditCashOutOfPocketUsd + 400,
+      4,
+    );
+    expect(withStop.columns.drive.totalCardSpendUsd).toBeCloseTo(
+      withoutStop.columns.drive.totalCardSpendUsd + 400,
+      4,
+    );
+
+    // Surpass points earned on stopover: 280 * 3x (840) + 120 * 6x (720) = +1,560 pts ($7.80 @ 0.5c)
+    expect(withStop.columns.drive.totalPointsEarned).toBe(
+      withoutStop.columns.drive.totalPointsEarned + 1560,
+    );
+    expect(withStop.columns.drive.netEffectiveCostUsd).toBeCloseTo(
+      withoutStop.columns.drive.netEffectiveCostUsd + 400 - 1560 * 0.005,
+      4,
+    );
+
+    // Break-even airfare increases because Drive became more expensive
+    expect(withStop.breakEven.flyStandardMaxRoundTripFarePerPerson!).toBeGreaterThan(
+      withoutStop.breakEven.flyStandardMaxRoundTripFarePerPerson!,
+    );
+  });
 });

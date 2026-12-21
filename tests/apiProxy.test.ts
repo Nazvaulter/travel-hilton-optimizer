@@ -414,6 +414,63 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(requestedUrls[3]).toContain('max_duration=600');
   });
 
+  it('parses google_flights price_insights levels (low/typical/high) and ignores invalid zero ranges', async () => {
+    const cases: Array<{
+      rawLevel: string;
+      expectedLevel: 'low' | 'typical' | 'high';
+      rawRange: [number, number];
+      expectedRange: [number, number] | null;
+      dep: string;
+    }> = [
+      { rawLevel: 'low', expectedLevel: 'low', rawRange: [340, 560], expectedRange: [340, 560], dep: 'SAV' },
+      { rawLevel: 'typical', expectedLevel: 'typical', rawRange: [410, 620], expectedRange: [410, 620], dep: 'CHS' },
+      { rawLevel: 'high', expectedLevel: 'high', rawRange: [0, 0], expectedRange: null, dep: 'HHH' },
+    ];
+
+    for (const c of cases) {
+      const mockFetch: typeof fetch = async (input) => {
+        if (String(input).includes('serpapi.com/account.json')) {
+          return new Response(
+            JSON.stringify({ this_month_usage: 2, searches_per_month: 250, plan_renewal_date: null }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            price_insights: {
+              lowest_price: 380,
+              price_level: c.rawLevel,
+              typical_price_range: c.rawRange,
+            },
+            best_flights: [
+              {
+                price: 380,
+                total_duration: 130,
+                flights: [{ airline: 'Delta', flight_number: 'DL 100', duration: 130 }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      };
+
+      const res = await queryFlightsProxy({
+        departureId: c.dep,
+        arrivalId: 'ABE',
+        outboundDate: '2027-02-10',
+        returnDate: '2027-02-14',
+        adults: 2,
+        apiKey: 'insights-key',
+        fetchImpl: mockFetch,
+        nowMs: 4_000_000,
+      });
+
+      expect(res.priceInsights?.priceLevel).toBe(c.expectedLevel);
+      expect(res.priceInsights?.lowestPriceTotalUsd).toBe(380);
+      expect(res.priceInsights?.typicalPriceRangeTotalUsd).toEqual(c.expectedRange);
+    }
+  });
+
   it('filters Google Hotels results to Hilton properties and auto-detects 10x vs 5x 2026 earn tiers', async () => {
     const mockFetch: typeof fetch = async (input) => {
       if (String(input).includes('serpapi.com/account.json')) {

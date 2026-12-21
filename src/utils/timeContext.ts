@@ -69,7 +69,7 @@ export function formatCompactTradeoffLabel(
   if (hoursSaved > 0.05) {
     if (costDelta <= 0.5) return 'Cheaper & faster';
     const perHour = Math.round(costDelta / hoursSaved);
-    return `+${formatUsd(perHour, 0)}/hr saved`;
+    return `+${formatUsd(perHour, 0)}/hr to save ${hoursSaved.toFixed(1)}h`;
   }
 
   if (hoursSaved < -0.05) {

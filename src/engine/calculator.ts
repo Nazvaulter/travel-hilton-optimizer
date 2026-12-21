@@ -539,8 +539,9 @@ function buildDriveColumn(
     : 0;
 
   const tollsUsd = clampNonNegative(drive.tollsUsd);
-  const enRouteHotelUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteHotelUsd) : 0;
-  const enRouteMealsUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteMealsUsd) : 0;
+  // "+1 overnight stop each way" = 2 overnight stops round-trip (outbound + return)
+  const enRouteHotelUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteHotelUsd) * 2 : 0;
+  const enRouteMealsUsd = drive.includeEnRouteStop ? clampNonNegative(drive.enRouteMealsUsd) * 2 : 0;
   const destParkingUsd = nights * clampNonNegative(drive.dailyDestinationParkingUsd);
 
   const gasPoints = useSurpassCard
@@ -599,17 +600,19 @@ function buildDriveColumn(
   if (drive.includeEnRouteStop) {
     lines.push({
       key: 'en_route_hotel',
-      label: 'En-Route Overnight Hotel',
+      label: 'En-Route Overnight Lodging (2 nights RT · 1 each way)',
       amountUsd: enRouteHotelUsd,
       pointsEarned: enRouteHotelPoints,
       surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      note: `2 × $${clampNonNegative(drive.enRouteHotelUsd).toFixed(0)}/night`,
     });
     lines.push({
       key: 'en_route_meals',
-      label: 'En-Route Road Meals',
+      label: 'En-Route Road Meals (2 stops RT · 1 each way)',
       amountUsd: enRouteMealsUsd,
       pointsEarned: enRouteMealsPoints,
       surpassMultiplierLabel: useSurpassCard ? '6x Dining' : undefined,
+      note: `2 × $${clampNonNegative(drive.enRouteMealsUsd).toFixed(0)}/stop`,
     });
   }
 
