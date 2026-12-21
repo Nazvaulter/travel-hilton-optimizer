@@ -5,6 +5,7 @@ import type {
   GasApiResponse,
   HotelsApiResponse,
   RouteApiResponse,
+  SerpQuotaStatusResponse,
 } from '../types/optimizer';
 import { computeRegionalFallbackGasPrice } from './gasPriceService';
 import { calculateRouteBetweenPlaces } from './locationRouteService';
@@ -357,8 +358,28 @@ export async function fetchLiveFlights(params: {
     const resp = await fetchImpl(`/api/flights?${q.toString()}`, {
       headers: { Accept: 'application/json' },
     });
-    if (resp.ok) {
+    if (resp.ok || resp.status === 429) {
       const json = (await resp.json()) as FlightsApiResponse;
+      if (resp.status === 429 || json.code === 'WEEKLY_QUOTA_REACHED') {
+        return {
+          ...json,
+          configured: true,
+          status: 'quota_reached',
+          code: 'WEEKLY_QUOTA_REACHED',
+          fetchedAt: json.fetchedAt || new Date(nowMs).toISOString(),
+          departureId: json.departureId || dep,
+          arrivalId: json.arrivalId || arr,
+          outboundDate: json.outboundDate || params.outboundDate,
+          returnDate: json.returnDate || params.returnDate,
+          adults,
+          travelClass,
+          stops: serpStops,
+          maxDurationMinutes,
+          budgetItineraries: [],
+          standardItineraries: [],
+          allItineraries: [],
+        };
+      }
       if (json.status === 'ok') {
         writeClientCache(cacheKey, json, params.storage, nowMs);
       }
@@ -422,8 +443,22 @@ export async function fetchLiveHotels(params: {
     const resp = await fetchImpl(`/api/hotels?${q.toString()}`, {
       headers: { Accept: 'application/json' },
     });
-    if (resp.ok) {
+    if (resp.ok || resp.status === 429) {
       const json = (await resp.json()) as HotelsApiResponse;
+      if (resp.status === 429 || json.code === 'WEEKLY_QUOTA_REACHED') {
+        return {
+          ...json,
+          configured: true,
+          status: 'quota_reached',
+          code: 'WEEKLY_QUOTA_REACHED',
+          fetchedAt: json.fetchedAt || new Date(nowMs).toISOString(),
+          destination: json.destination || dest,
+          checkInDate: json.checkInDate || params.checkInDate,
+          checkOutDate: json.checkOutDate || params.checkOutDate,
+          adults,
+          properties: [],
+        };
+      }
       if (json.status === 'ok') {
         writeClientCache(cacheKey, json, params.storage, nowMs);
       }
@@ -444,4 +479,23 @@ export async function fetchLiveHotels(params: {
     adults,
     properties: [],
   };
+}
+
+export async function fetchLiveQuotaStatus(params?: {
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<SerpQuotaStatusResponse | null> {
+  const fetchImpl = params?.fetchImpl ?? fetch;
+  const q = params?.forceRefresh ? '?refresh=1' : '';
+  try {
+    const resp = await fetchImpl(`/api/quota${q}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      return (await resp.json()) as SerpQuotaStatusResponse;
+    }
+  } catch {
+    // Non-critical status readout
+  }
+  return null;
 }

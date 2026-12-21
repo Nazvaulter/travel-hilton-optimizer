@@ -29,6 +29,16 @@ export function setServerCached<T>(
   });
 }
 
+export function updateServerCachedInPlace<T>(
+  key: string,
+  updater: (current: T) => T,
+  nowMs = Date.now(),
+): void {
+  const entry = memoryStore.get(key);
+  if (!entry || nowMs >= entry.expiresAt) return;
+  entry.data = updater(entry.data as T);
+}
+
 export function clearServerCache(): void {
   memoryStore.clear();
 }

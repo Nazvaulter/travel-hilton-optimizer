@@ -5,6 +5,8 @@ import type {
   HotelsApiResponse,
   OptimizerResults,
   OptimizerState,
+  SerpQuotaExceededPayload,
+  SerpQuotaStatusResponse,
 } from '../types/optimizer';
 
 interface DataProvenanceFooterProps {
@@ -12,6 +14,8 @@ interface DataProvenanceFooterProps {
   results: OptimizerResults;
   flightsData: FlightsApiResponse | null;
   hotelsData: HotelsApiResponse | null;
+  quotaStatus?: SerpQuotaStatusResponse | null;
+  quotaNotice?: SerpQuotaExceededPayload | null;
   lastRefreshedAt: string | null;
 }
 
@@ -20,6 +24,8 @@ export function DataProvenanceFooter({
   results,
   flightsData,
   hotelsData,
+  quotaStatus,
+  quotaNotice,
   lastRefreshedAt,
 }: DataProvenanceFooterProps) {
   const [expanded, setExpanded] = useState(false);
@@ -60,6 +66,11 @@ export function DataProvenanceFooter({
     cardWaiversActive.push(`Fly Standard (${results.columns.fly_standard.checkedBagWaiverLabel})`);
   }
 
+  const quotaFooterLabel =
+    quotaStatus?.status === 'ok'
+      ? `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
+      : null;
+
   return (
     <footer className="provenance-footer no-print">
       <div className="provenance-footer-inner">
@@ -88,8 +99,30 @@ export function DataProvenanceFooter({
                 ? 'IRS IR-2026-29 ($0.76/MI)'
                 : '2026 HILTON / SURPASS RULES'}
             </span>
+            {quotaFooterLabel ? (
+              <>
+                <span className="provenance-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span id="footer-serpapi-quota" className="provenance-tag">
+                  {quotaFooterLabel}
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
+        {quotaNotice ? (
+          <div
+            id="footer-quota-reached-note"
+            className="field-hint tabular-nums"
+            style={{ paddingTop: '0.35rem' }}
+          >
+            Weekly SerpApi quota reached ({quotaNotice.used}/{quotaNotice.weekCeiling}
+            {quotaNotice.week === 'reserve' ? ' reserve' : ` Week ${quotaNotice.week}`};{' '}
+            {quotaNotice.monthlyUsed}/{quotaNotice.monthlyLimit} month). Showing cached or manual
+            rates; next weekly allotment unlocks {quotaNotice.nextUnlockDate}.
+          </div>
+        ) : null}
 
         {expanded ? (
           <div className="provenance-drawer paper-panel">

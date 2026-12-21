@@ -13,6 +13,7 @@ import type {
   LiveHotelProperty,
   OptimizerResults,
   OptimizerState,
+  SerpQuotaExceededPayload,
   YtdStatusInputs,
 } from '../types/optimizer';
 import { formatCpp, formatPoints, formatUsd } from '../utils/formatters';
@@ -23,6 +24,7 @@ interface Tab3HiltonEngineProps {
   results: OptimizerResults;
   hotelsData: HotelsApiResponse | null;
   hotelsLoading: boolean;
+  quotaNotice?: SerpQuotaExceededPayload | null;
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onApplyHotelProperty: (property: LiveHotelProperty) => void;
   onUpdateYtd: (patch: Partial<YtdStatusInputs>) => void;
@@ -36,6 +38,7 @@ export function Tab3HiltonEngine({
   results,
   hotelsData,
   hotelsLoading,
+  quotaNotice,
   onUpdateHilton,
   onApplyHotelProperty,
   onUpdateYtd,
@@ -113,31 +116,51 @@ export function Tab3HiltonEngine({
             Searching Hilton portfolio properties near {trip.destination}...
           </div>
         ) : hotelsData?.status === 'ok' && hotelsData.properties.length > 0 ? (
-          <div className="hotel-picker-grid tabular-nums">
-            {hotelsData.properties.map((prop) => {
-              const isSelected = hilton.selectedPropertyName === prop.name;
-              return (
-                <button
-                  key={prop.id}
-                  type="button"
-                  className={`hotel-property-card ${isSelected ? 'active' : ''}`}
-                  onClick={() => onApplyHotelProperty(prop)}
-                >
-                  <div className="hotel-card-top">
-                    <span className="provenance-tag">
-                      {prop.basePointsPerDollar}X BASE · {prop.brandName}
-                    </span>
-                    <strong className="text-navy">{formatUsd(prop.nightlyRateUsd)}/nt</strong>
-                  </div>
-                  <div className="hotel-card-name">{prop.name}</div>
-                  <div className="hotel-card-meta">
-                    {prop.overallRating ? `${prop.overallRating.toFixed(1)} rating` : 'Hilton portfolio'}
-                    {prop.reviews ? ` (${prop.reviews.toLocaleString()} reviews)` : ''}
-                    {prop.totalStayUsd ? ` · ${formatUsd(prop.totalStayUsd)} stay est.` : ''}
-                  </div>
-                </button>
-              );
-            })}
+          <>
+            {quotaNotice ? (
+              <div className="editorial-note champagne" style={{ marginBottom: '0.65rem' }}>
+                Weekly live search quota reached ({quotaNotice.used}/{quotaNotice.weekCeiling}) —
+                showing cached Hilton properties; next allotment unlocks {quotaNotice.nextUnlockDate}.
+              </div>
+            ) : null}
+            <div className="hotel-picker-grid tabular-nums">
+              {hotelsData.properties.map((prop) => {
+                const isSelected = hilton.selectedPropertyName === prop.name;
+                return (
+                  <button
+                    key={prop.id}
+                    type="button"
+                    className={`hotel-property-card ${isSelected ? 'active' : ''}`}
+                    onClick={() => onApplyHotelProperty(prop)}
+                  >
+                    <div className="hotel-card-top">
+                      <span className="provenance-tag">
+                        {prop.basePointsPerDollar}X BASE · {prop.brandName}
+                      </span>
+                      <strong className="text-navy">{formatUsd(prop.nightlyRateUsd)}/nt</strong>
+                    </div>
+                    <div className="hotel-card-name">{prop.name}</div>
+                    <div className="hotel-card-meta">
+                      {prop.overallRating ? `${prop.overallRating.toFixed(1)} rating` : 'Hilton portfolio'}
+                      {prop.reviews ? ` (${prop.reviews.toLocaleString()} reviews)` : ''}
+                      {prop.totalStayUsd ? ` · ${formatUsd(prop.totalStayUsd)} stay est.` : ''}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : hotelsData?.status === 'quota_reached' || quotaNotice ? (
+          <div className="editorial-note champagne">
+            <strong>
+              Weekly live search quota reached ({hotelsData?.used ?? quotaNotice?.used ?? 0}/
+              {hotelsData?.weekCeiling ?? quotaNotice?.weekCeiling ?? 55})
+            </strong>
+            <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+              Next weekly allotment unlocks{' '}
+              {hotelsData?.nextUnlockDate ?? quotaNotice?.nextUnlockDate ?? 'next week'}. Select
+              your Hilton brand below and enter your cash or points rate from Hilton.com.
+            </p>
           </div>
         ) : (
           <div className="editorial-note">

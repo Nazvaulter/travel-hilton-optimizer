@@ -2,6 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { detectHiltonBrandFromPropertyName } from '../src/constants/hilton2026.ts';
 import type { HotelsApiResponse, LiveHotelProperty } from '../src/types/optimizer.ts';
 import { getQueryParams, sendJson } from './_lib/http.ts';
+import {
+  checkSerpApiQuota,
+  recordSerpApiSearchConsumed,
+  type SerpQuotaPolicyConfig,
+} from './_lib/serpQuotaGuard.ts';
 import { SIX_HOURS_MS, getServerCached, setServerCached } from './_lib/serverCache.ts';
 
 interface SerpApiHotelRateBlock {
@@ -37,6 +42,8 @@ export async function queryHotelsProxy(params: {
   checkOutDate: string;
   adults: 1 | 2;
   refresh?: boolean;
+  allowReserve?: boolean;
+  quotaPolicy?: SerpQuotaPolicyConfig;
   apiKey?: string;
   fetchImpl?: typeof fetch;
   nowMs?: number;
@@ -86,6 +93,32 @@ export async function queryHotelsProxy(params: {
   }
 
   const fetchImpl = params.fetchImpl ?? fetch;
+
+  // Enforce shared weekly SerpApi quota BEFORE any non-cached upstream call
+  const quotaDecision = await checkSerpApiQuota({
+    apiKey,
+    fetchImpl,
+    nowMs,
+    policy: {
+      ...params.quotaPolicy,
+      allowReserve: params.allowReserve ?? params.quotaPolicy?.allowReserve,
+    },
+  });
+  if (!quotaDecision.allowed && quotaDecision.quotaExceeded) {
+    return {
+      ...quotaDecision.quotaExceeded,
+      configured: true,
+      status: 'quota_reached',
+      fetchedAt,
+      destination,
+      checkInDate,
+      checkOutDate,
+      adults,
+      properties: [],
+    };
+  }
+
+  // Never send no_cache=true so SerpApi's built-in 1-hour cache stays free
   const searchParams = new URLSearchParams({
     engine: 'google_hotels',
     q: `Hilton ${destination}`,
@@ -194,6 +227,7 @@ export async function queryHotelsProxy(params: {
     };
 
     setServerCached(cacheKey, result, SIX_HOURS_MS, nowMs);
+    recordSerpApiSearchConsumed(apiKey, nowMs);
     return result;
   } catch (err) {
     return {
@@ -219,6 +253,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const checkOutDate = q.get('check_out_date') ?? '';
   const adults: 1 | 2 = Number(q.get('adults')) === 1 ? 1 : 2;
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
+  const allowReserve = q.get('allow_reserve') === '1' || q.get('allow_reserve') === 'true';
 
   const result = await queryHotelsProxy({
     destination,
@@ -226,7 +261,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     checkOutDate,
     adults,
     refresh,
+    allowReserve,
   });
 
-  sendJson(res, 200, result);
+  const statusCode =
+    result.code === 'WEEKLY_QUOTA_REACHED' || result.status === 'quota_reached' ? 429 : 200;
+  sendJson(res, statusCode, result);
 }

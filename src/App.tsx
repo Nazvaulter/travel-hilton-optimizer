@@ -13,6 +13,7 @@ import {
   fetchLiveFlights,
   fetchLiveGas,
   fetchLiveHotels,
+  fetchLiveQuotaStatus,
   fetchLiveRoute,
 } from './services/liveDataClient';
 import { useOptimizerState } from './state/useOptimizerState';
@@ -22,6 +23,8 @@ import type {
   LiveFlightItinerary,
   MaxStopsOption,
   SerpApiStopsParam,
+  SerpQuotaExceededPayload,
+  SerpQuotaStatusResponse,
   TabId,
   TravelModeId,
 } from './types/optimizer';
@@ -52,6 +55,63 @@ export function App() {
   const [checkedEmptyPairs, setCheckedEmptyPairs] = useState<string[]>([]);
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const [quotaStatus, setQuotaStatus] = useState<SerpQuotaStatusResponse | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<SerpQuotaExceededPayload | null>(null);
+
+  const syncQuotaReadout = useCallback(async (forceRefresh = false) => {
+    const q = await fetchLiveQuotaStatus({ forceRefresh });
+    if (q) {
+      setQuotaStatus(q);
+      if (q.status === 'ok' && !q.quotaReached) {
+        setQuotaNotice(null);
+      }
+    }
+  }, []);
+
+  const recordQuotaExceeded = useCallback(
+    (resp: {
+      code?: 'WEEKLY_QUOTA_REACHED';
+      week?: SerpQuotaExceededPayload['week'];
+      used?: number;
+      weekCeiling?: number;
+      monthlyUsed?: number;
+      monthlyLimit?: number;
+      nextUnlockDate?: string;
+      message?: string;
+    }) => {
+      if (resp.code !== 'WEEKLY_QUOTA_REACHED') return;
+      const payload: SerpQuotaExceededPayload = {
+        code: 'WEEKLY_QUOTA_REACHED',
+        week: resp.week ?? 1,
+        used: resp.used ?? 0,
+        weekCeiling: resp.weekCeiling ?? 55,
+        monthlyUsed: resp.monthlyUsed ?? resp.used ?? 0,
+        monthlyLimit: resp.monthlyLimit ?? 250,
+        nextUnlockDate: resp.nextUnlockDate ?? '',
+        message: resp.message,
+      };
+      setQuotaNotice(payload);
+      setQuotaStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'ok',
+              configured: true,
+              week: payload.week,
+              used: payload.used,
+              weekCeiling: payload.weekCeiling,
+              monthlyUsed: payload.monthlyUsed,
+              monthlyLimit: payload.monthlyLimit,
+              remainingThisWeek: Math.max(0, payload.weekCeiling - payload.used),
+              remainingThisMonth: Math.max(0, payload.monthlyLimit - payload.monthlyUsed),
+              quotaReached: true,
+              nextUnlockDate: payload.nextUnlockDate || prev.nextUnlockDate,
+            }
+          : null,
+      );
+    },
+    [],
+  );
 
   const {
     state,
@@ -148,6 +208,7 @@ export function App() {
       }
 
       setLastRefreshedAt(new Date().toISOString());
+      void syncQuotaReadout(false);
     };
     void init();
     return () => {
@@ -177,8 +238,14 @@ export function App() {
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (!active) return;
-        setFlightsData(resp);
+        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+          recordQuotaExceeded(resp);
+          setFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
+        } else {
+          setFlightsData(resp);
+        }
         setLastRefreshedAt(resp.fetchedAt);
+        void syncQuotaReadout(false);
       } finally {
         if (active) setFlightsLoading(false);
       }
@@ -194,6 +261,8 @@ export function App() {
     state.trip.endDate,
     state.trip.travelers,
     autoSerpStops,
+    recordQuotaExceeded,
+    syncQuotaReadout,
   ]);
 
   const handleSearchNonstopOnly = useCallback(async () => {
@@ -214,13 +283,18 @@ export function App() {
         stops: 1,
         maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
       });
-      setNonstopByKey((prev) => ({ ...prev, [key]: resp }));
-      setNonstopSearchedKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+        recordQuotaExceeded(resp);
+      } else {
+        setNonstopByKey((prev) => ({ ...prev, [key]: resp }));
+        setNonstopSearchedKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      }
       setLastRefreshedAt(resp.fetchedAt);
+      void syncQuotaReadout(false);
     } finally {
       setNonstopSearching(false);
     }
-  }, []);
+  }, [recordQuotaExceeded, syncQuotaReadout]);
 
   const effectiveFlightsSelection = useMemo(() => {
     const rawPool: LiveFlightItinerary[] = [];
@@ -366,9 +440,15 @@ export function App() {
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (!active) return;
-        setCheckedPairItineraries([]);
-        setCheckedEmptyPairs([]);
-        setPairFlightsData(resp);
+        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+          recordQuotaExceeded(resp);
+          setPairFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
+        } else {
+          setCheckedPairItineraries([]);
+          setCheckedEmptyPairs([]);
+          setPairFlightsData(resp);
+        }
+        void syncQuotaReadout(false);
       } finally {
         if (active) setPairFlightsLoading(false);
       }
@@ -384,6 +464,8 @@ export function App() {
     state.trip.endDate,
     state.trip.travelers,
     autoSerpStops,
+    recordQuotaExceeded,
+    syncQuotaReadout,
   ]);
 
   const handleCheckAirportPair = useCallback(
@@ -404,6 +486,11 @@ export function App() {
           stops: maxStopsToSerpApiStops(activeMaxStops),
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
+        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+          recordQuotaExceeded(resp);
+          void syncQuotaReadout(false);
+          return;
+        }
         const returned =
           resp.allItineraries && resp.allItineraries.length > 0
             ? resp.allItineraries
@@ -433,7 +520,7 @@ export function App() {
         setCheckingPairKeys((prev) => prev.filter((k) => k !== pairKey));
       }
     },
-    [],
+    [recordQuotaExceeded, syncQuotaReadout],
   );
 
   const combinedPairItineraries = useMemo(() => {
@@ -583,15 +670,21 @@ export function App() {
           adults: state.trip.travelers,
         });
         if (!active) return;
-        setHotelsData(resp);
-        if (
-          resp.status === 'ok' &&
-          resp.properties.length > 0 &&
-          (stateRef.current.hilton.rateSource === 'live_serpapi' ||
-            !stateRef.current.hilton.selectedPropertyName)
-        ) {
-          applyLiveHotelProperty(resp.properties[0]);
+        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+          recordQuotaExceeded(resp);
+          setHotelsData((prev) => (prev?.status === 'ok' ? prev : resp));
+        } else {
+          setHotelsData(resp);
+          if (
+            resp.status === 'ok' &&
+            resp.properties.length > 0 &&
+            (stateRef.current.hilton.rateSource === 'live_serpapi' ||
+              !stateRef.current.hilton.selectedPropertyName)
+          ) {
+            applyLiveHotelProperty(resp.properties[0]);
+          }
         }
+        void syncQuotaReadout(false);
       } finally {
         if (active) setHotelsLoading(false);
       }
@@ -682,17 +775,28 @@ export function App() {
         }
 
         if (flightsRes) {
-          setFlightsData(flightsRes);
+          if (flightsRes.status === 'quota_reached' || flightsRes.code === 'WEEKLY_QUOTA_REACHED') {
+            recordQuotaExceeded(flightsRes);
+            setFlightsData((prev) => (prev?.status === 'ok' ? prev : flightsRes));
+          } else {
+            setFlightsData(flightsRes);
+          }
         }
 
         if (hotelsRes) {
-          setHotelsData(hotelsRes);
-          if (hotelsRes.status === 'ok' && hotelsRes.properties.length > 0) {
-            applyLiveHotelProperty(hotelsRes.properties[0]);
+          if (hotelsRes.status === 'quota_reached' || hotelsRes.code === 'WEEKLY_QUOTA_REACHED') {
+            recordQuotaExceeded(hotelsRes);
+            setHotelsData((prev) => (prev?.status === 'ok' ? prev : hotelsRes));
+          } else {
+            setHotelsData(hotelsRes);
+            if (hotelsRes.status === 'ok' && hotelsRes.properties.length > 0) {
+              applyLiveHotelProperty(hotelsRes.properties[0]);
+            }
           }
         }
 
         setLastRefreshedAt(new Date().toISOString());
+        void syncQuotaReadout(true);
       } finally {
         setIsRefreshingAll(false);
       }
@@ -709,6 +813,7 @@ export function App() {
         onSelectCompareMode={setActiveCompareModeTab}
         onRefreshLive={() => void handleRefreshAllLive(true)}
         isRefreshingLive={isRefreshingAll}
+        quotaStatus={quotaStatus}
         state={state}
         results={results}
       />
@@ -746,6 +851,7 @@ export function App() {
             results={results}
             flightsData={effectiveFlightsSelection.effectiveFlightsData}
             flightsLoading={flightsLoading}
+            quotaNotice={quotaNotice}
             canSearchNonstopOnly={canSearchNonstopOnly}
             nonstopSearching={nonstopSearching}
             onSearchNonstopOnly={handleSearchNonstopOnly}
@@ -767,6 +873,7 @@ export function App() {
             results={results}
             hotelsData={hotelsData}
             hotelsLoading={hotelsLoading}
+            quotaNotice={quotaNotice}
             onUpdateHilton={updateHilton}
             onApplyHotelProperty={applyLiveHotelProperty}
             onUpdateYtd={updateYtd}
@@ -790,6 +897,8 @@ export function App() {
         results={results}
         flightsData={flightsData}
         hotelsData={hotelsData}
+        quotaStatus={quotaStatus}
+        quotaNotice={quotaNotice}
         lastRefreshedAt={lastRefreshedAt}
       />
     </div>

@@ -243,9 +243,50 @@ export interface LiveFlightItinerary {
   priceLevel?: PriceInsightLevel | null;
 }
 
-export interface FlightsApiResponse {
+export type SerpQuotaWeek = 1 | 2 | 3 | 4 | 'reserve';
+
+export interface SerpQuotaExceededPayload {
+  code: 'WEEKLY_QUOTA_REACHED';
+  week: SerpQuotaWeek;
+  used: number;
+  weekCeiling: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  nextUnlockDate: string;
+  message?: string;
+}
+
+export interface SerpQuotaStatusResponse {
   configured: boolean;
   status: 'ok' | 'unconfigured' | 'error';
+  week: SerpQuotaWeek;
+  cycleDay: number;
+  used: number;
+  weekCeiling: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  reserveBuffer: number;
+  remainingThisWeek: number;
+  remainingThisMonth: number;
+  quotaReached: boolean;
+  nextUnlockDate: string;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  fetchedAt: string;
+  cached?: boolean;
+  message?: string;
+}
+
+export interface FlightsApiResponse {
+  configured: boolean;
+  status: 'ok' | 'unconfigured' | 'error' | 'quota_reached';
+  code?: 'WEEKLY_QUOTA_REACHED';
+  week?: SerpQuotaWeek;
+  used?: number;
+  weekCeiling?: number;
+  monthlyUsed?: number;
+  monthlyLimit?: number;
+  nextUnlockDate?: string;
   message?: string;
   cached?: boolean;
   fetchedAt: string;
@@ -283,7 +324,14 @@ export interface LiveHotelProperty {
 
 export interface HotelsApiResponse {
   configured: boolean;
-  status: 'ok' | 'unconfigured' | 'error';
+  status: 'ok' | 'unconfigured' | 'error' | 'quota_reached';
+  code?: 'WEEKLY_QUOTA_REACHED';
+  week?: SerpQuotaWeek;
+  used?: number;
+  weekCeiling?: number;
+  monthlyUsed?: number;
+  monthlyLimit?: number;
+  nextUnlockDate?: string;
   message?: string;
   cached?: boolean;
   fetchedAt: string;

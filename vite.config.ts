@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config';
 import flightsHandler from './api/flights.ts';
 import gasHandler from './api/gas.ts';
 import hotelsHandler from './api/hotels.ts';
+import quotaHandler from './api/quota.ts';
 import routeHandler from './api/route.ts';
 
 function apiProxyPlugin(): Plugin {
@@ -35,6 +36,10 @@ function apiProxyPlugin(): Plugin {
             await routeHandler(req, res);
             return;
           }
+          if (urlPath === '/api/quota') {
+            await quotaHandler(req, res);
+            return;
+          }
         } catch (err) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -56,6 +61,18 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   if (env.SERPAPI_KEY && !process.env.SERPAPI_KEY) {
     process.env.SERPAPI_KEY = env.SERPAPI_KEY;
+  }
+  if (env.SERPAPI_CYCLE_START_DAY && !process.env.SERPAPI_CYCLE_START_DAY) {
+    process.env.SERPAPI_CYCLE_START_DAY = env.SERPAPI_CYCLE_START_DAY;
+  }
+  if (env.SERPAPI_WEEKLY_LIMIT && !process.env.SERPAPI_WEEKLY_LIMIT) {
+    process.env.SERPAPI_WEEKLY_LIMIT = env.SERPAPI_WEEKLY_LIMIT;
+  }
+  if (env.SERPAPI_RESERVE_BUFFER && !process.env.SERPAPI_RESERVE_BUFFER) {
+    process.env.SERPAPI_RESERVE_BUFFER = env.SERPAPI_RESERVE_BUFFER;
+  }
+  if (env.SERPAPI_STRICT_QUOTA && !process.env.SERPAPI_STRICT_QUOTA) {
+    process.env.SERPAPI_STRICT_QUOTA = env.SERPAPI_STRICT_QUOTA;
   }
   if (env.EIA_API_KEY && !process.env.EIA_API_KEY) {
     process.env.EIA_API_KEY = env.EIA_API_KEY;

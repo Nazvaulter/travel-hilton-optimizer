@@ -1,4 +1,10 @@
-import type { OptimizerResults, OptimizerState, TabId, TravelModeId } from '../types/optimizer';
+import type {
+  OptimizerResults,
+  OptimizerState,
+  SerpQuotaStatusResponse,
+  TabId,
+  TravelModeId,
+} from '../types/optimizer';
 import { formatHours, formatUsd } from '../utils/formatters';
 
 interface StickyHeaderProps {
@@ -7,6 +13,7 @@ interface StickyHeaderProps {
   onSelectCompareMode?: (mode: TravelModeId) => void;
   onRefreshLive: () => void;
   isRefreshingLive: boolean;
+  quotaStatus?: SerpQuotaStatusResponse | null;
   state: OptimizerState;
   results: OptimizerResults;
 }
@@ -24,10 +31,18 @@ export function StickyHeader({
   onSelectCompareMode,
   onRefreshLive,
   isRefreshingLive,
+  quotaStatus,
   state,
   results,
 }: StickyHeaderProps) {
   const { trip, chosenMode } = state;
+
+  const quotaInlineLabel =
+    quotaStatus?.status === 'ok'
+      ? quotaStatus.quotaReached
+        ? `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · unlocks ${quotaStatus.nextUnlockDate}`
+        : `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
+      : null;
 
   return (
     <header className="masthead">
@@ -49,6 +64,15 @@ export function StickyHeader({
             >
               {isRefreshingLive ? 'Refreshing Live Data...' : 'Refresh Live Data'}
             </button>
+            {quotaInlineLabel ? (
+              <span
+                id="header-serpapi-quota"
+                className="field-hint tabular-nums"
+                style={{ fontSize: '0.78rem' }}
+              >
+                {quotaInlineLabel}
+              </span>
+            ) : null}
           </div>
         </div>
 

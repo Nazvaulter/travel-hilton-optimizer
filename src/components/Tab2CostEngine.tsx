@@ -19,6 +19,7 @@ import type {
   LiveFlightItinerary,
   OptimizerResults,
   OptimizerState,
+  SerpQuotaExceededPayload,
   TravelModeId,
   TripBasics,
 } from '../types/optimizer';
@@ -43,6 +44,7 @@ interface Tab2CostEngineProps {
   results: OptimizerResults;
   flightsData: FlightsApiResponse | null;
   flightsLoading: boolean;
+  quotaNotice?: SerpQuotaExceededPayload | null;
   canSearchNonstopOnly: boolean;
   nonstopSearching: boolean;
   onSearchNonstopOnly: () => Promise<void>;
@@ -73,6 +75,7 @@ export function Tab2CostEngine({
   results,
   flightsData,
   flightsLoading,
+  quotaNotice,
   canSearchNonstopOnly,
   nonstopSearching,
   onSearchNonstopOnly,
@@ -298,6 +301,12 @@ export function Tab2CostEngine({
               {slotNotice}
             </div>
           ) : null}
+          {quotaNotice ? (
+            <div className="field-hint" style={{ marginBottom: '0.4rem' }}>
+              Weekly live search quota reached ({quotaNotice.used}/{quotaNotice.weekCeiling}) —
+              showing cached fares; next allotment unlocks {quotaNotice.nextUnlockDate}.
+            </div>
+          ) : null}
           <div className="itinerary-list tabular-nums">
             {itineraries.map((it) => {
               const active = selectedId === it.id;
@@ -376,6 +385,42 @@ export function Tab2CostEngine({
           <div className="field-hint" style={{ marginTop: '0.25rem' }}>
             Adjust Max Stops above, switch airport pairs in Trip Setup, or enter a manual fare
             below.
+          </div>
+        </div>
+      );
+    }
+
+    if (flightsData?.status === 'quota_reached' || (!flightsData?.budgetItineraries?.length && quotaNotice)) {
+      const unlockDate = flightsData?.nextUnlockDate || quotaNotice?.nextUnlockDate || 'next week';
+      const usedCount = flightsData?.used ?? quotaNotice?.used ?? 0;
+      const ceiling = flightsData?.weekCeiling ?? quotaNotice?.weekCeiling ?? 55;
+      return (
+        <div className="editorial-note champagne" style={{ marginBottom: '0.9rem' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.5rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <strong style={{ fontSize: '0.875rem' }}>
+              Weekly live search quota reached ({usedCount}/{ceiling})
+            </strong>
+            <a
+              id={`link-google-flights-${bucket}`}
+              className="external-rate-link"
+              href={googleFlightsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open Google Flights ({airportPairLabel}) -&gt;
+            </a>
+          </div>
+          <div className="field-hint" style={{ marginTop: '0.25rem' }}>
+            Next weekly allotment unlocks {unlockDate}. Cached results remain available, or enter a
+            manual fare below.
           </div>
         </div>
       );

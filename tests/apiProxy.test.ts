@@ -47,7 +47,18 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
 
   it('parses SerpApi Google Flights itineraries, divides multi-adult fare per person, classifies ULCC vs Legacy, and caches 6 hours', async () => {
     let fetchCount = 0;
-    const mockFetch: typeof fetch = async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({
+            this_month_usage: 5,
+            searches_per_month: 250,
+            plan_renewal_date: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       fetchCount += 1;
       return new Response(
         JSON.stringify({
@@ -139,7 +150,18 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
   it('supports comma-separated multi-airport departure_id and arrival_id in a single SerpApi call and caches by class', async () => {
     const requestedUrls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
-      requestedUrls.push(String(input));
+      const url = String(input);
+      if (url.includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({
+            this_month_usage: 5,
+            searches_per_month: 250,
+            plan_renewal_date: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      requestedUrls.push(url);
       return new Response(
         JSON.stringify({
           best_flights: [
@@ -241,7 +263,18 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
   it('defaults SerpApi flights to stops=2 & max_duration=900, caches by stops+max_duration, rejects 3-stop flights, and prevents silent duplicates', async () => {
     const requestedUrls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
-      requestedUrls.push(String(input));
+      const url = String(input);
+      if (url.includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({
+            this_month_usage: 5,
+            searches_per_month: 250,
+            plan_renewal_date: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      requestedUrls.push(url);
       return new Response(
         JSON.stringify({
           best_flights: [
@@ -382,8 +415,18 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
   });
 
   it('filters Google Hotels results to Hilton properties and auto-detects 10x vs 5x 2026 earn tiers', async () => {
-    const mockFetch: typeof fetch = async () =>
-      new Response(
+    const mockFetch: typeof fetch = async (input) => {
+      if (String(input).includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({
+            this_month_usage: 5,
+            searches_per_month: 250,
+            plan_renewal_date: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
         JSON.stringify({
           properties: [
             {
@@ -416,6 +459,7 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
+    };
 
     const res = await queryHotelsProxy({
       destination: 'Allentown, PA',

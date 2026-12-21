@@ -15,6 +15,11 @@ import {
   serpApiStopsToMaxStops,
 } from '../src/utils/flightStopFilter.ts';
 import { getQueryParams, sendJson } from './_lib/http.ts';
+import {
+  checkSerpApiQuota,
+  recordSerpApiSearchConsumed,
+  type SerpQuotaPolicyConfig,
+} from './_lib/serpQuotaGuard.ts';
 import { SIX_HOURS_MS, getServerCached, setServerCached } from './_lib/serverCache.ts';
 
 interface SerpApiFlightLeg {
@@ -161,6 +166,8 @@ export async function queryFlightsProxy(params: {
   stops?: number;
   maxDurationMinutes?: number;
   refresh?: boolean;
+  allowReserve?: boolean;
+  quotaPolicy?: SerpQuotaPolicyConfig;
   apiKey?: string;
   fetchImpl?: typeof fetch;
   nowMs?: number;
@@ -234,6 +241,40 @@ export async function queryFlightsProxy(params: {
   }
 
   const fetchImpl = params.fetchImpl ?? fetch;
+
+  // Enforce shared weekly SerpApi quota BEFORE any non-cached upstream call
+  const quotaDecision = await checkSerpApiQuota({
+    apiKey,
+    fetchImpl,
+    nowMs,
+    policy: {
+      ...params.quotaPolicy,
+      allowReserve: params.allowReserve ?? params.quotaPolicy?.allowReserve,
+    },
+  });
+  if (!quotaDecision.allowed && quotaDecision.quotaExceeded) {
+    return {
+      ...quotaDecision.quotaExceeded,
+      configured: true,
+      status: 'quota_reached',
+      fetchedAt,
+      departureId,
+      arrivalId,
+      outboundDate,
+      returnDate,
+      adults,
+      travelClass,
+      stops: serpStops,
+      maxDurationMinutes,
+      budgetSlotNotice: null,
+      priceInsights: null,
+      budgetItineraries: [],
+      standardItineraries: [],
+      allItineraries: [],
+    };
+  }
+
+  // Never send no_cache=true so SerpApi's built-in 1-hour cache stays free
   const searchParams = new URLSearchParams({
     engine: 'google_flights',
     type: '1',
@@ -355,6 +396,7 @@ export async function queryFlightsProxy(params: {
     };
 
     setServerCached(cacheKey, result, SIX_HOURS_MS, nowMs);
+    recordSerpApiSearchConsumed(apiKey, nowMs);
     return result;
   } catch (err) {
     return {
@@ -390,6 +432,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const maxDurationMinutes =
     q.get('max_duration') !== null ? Number(q.get('max_duration')) : undefined;
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
+  const allowReserve = q.get('allow_reserve') === '1' || q.get('allow_reserve') === 'true';
 
   const result = await queryFlightsProxy({
     departureId,
@@ -401,7 +444,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     stops,
     maxDurationMinutes,
     refresh,
+    allowReserve,
   });
 
-  sendJson(res, 200, result);
+  const statusCode =
+    result.code === 'WEEKLY_QUOTA_REACHED' || result.status === 'quota_reached' ? 429 : 200;
+  sendJson(res, statusCode, result);
 }
