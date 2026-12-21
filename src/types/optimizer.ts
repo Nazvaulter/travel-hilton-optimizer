@@ -164,6 +164,8 @@ export interface FlyStandardInputs {
   groundTransferHoursRT: number;
 }
 
+export type AirfarePaymentCard = 'aa_card' | 'surpass';
+
 export interface HiltonStayInputs {
   brandId: string;
   selectedPropertyName?: string;
@@ -171,6 +173,7 @@ export interface HiltonStayInputs {
   selectedTier: HiltonTierId;
   hasSurpassCard: boolean;
   payWithSurpassCard: boolean;
+  airfarePaymentCard?: AirfarePaymentCard;
   bookingMode: BookingMode;
   nightlyCashRate: number;
   taxRatePct: number;
@@ -187,6 +190,7 @@ export interface HiltonStayInputs {
 }
 
 export interface YtdStatusInputs {
+  ytdSpendYear?: number;
   ytdNights: number;
   ytdStays: number;
   ytdEligibleHiltonSpend: number;
@@ -455,6 +459,12 @@ export interface TierAndMilestoneSummary {
   afterEligibleSpend: number;
   beforeSurpassSpend: number;
   afterSurpassSpend: number;
+  tripSurpassSpendUsd: number;
+  recordedYtdSurpassSpendUsd: number;
+  tripDepartureYear: number;
+  ytdSpendYear: number;
+  surpassCalendarYearReset: boolean;
+  surpassResetLabel: string | null;
   rolloverNightsTo2027: 0;
   highestEarnedTierBefore: HiltonTierRule;
   highestEarnedTierAfter: HiltonTierRule;

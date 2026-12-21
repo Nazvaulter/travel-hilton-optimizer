@@ -641,6 +641,11 @@ select {
   font-weight: 600;
 }
 
+.seg-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Clean Switch */
 .toggle-row {
   display: flex;

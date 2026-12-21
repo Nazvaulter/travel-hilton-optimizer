@@ -296,4 +296,132 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       1,
     );
   });
+
+  it('attributes only actual Surpass charges: excludes on-folio MyWay F&B credits, keeps $50/qtr statement credit, and toggles airfare card without altering gross/net cost math', () => {
+    const state = cloneDefaultState();
+    state.trip.startDate = '2026-11-10';
+    state.trip.endDate = '2026-11-14';
+    state.trip.nights = 4;
+    state.trip.travelers = 2;
+    state.hilton.bookingMode = 'cash';
+    state.hilton.nightlyCashRate = 175;
+    state.hilton.taxRatePct = 11;
+    state.hilton.includeResortFee = false;
+    state.hilton.fnbEnabled = true;
+    state.hilton.dailyFnbValuePerPerson = 10; // $80 total on-folio MyWay F&B credit
+    state.hilton.unusedQuarterlyCreditsCount = 1; // $50 Amex statement credit
+    state.hilton.airfarePaymentCard = 'aa_card';
+    state.chosenMode = 'fly_standard';
+    state.flyStandard.carrierId = 'american';
+    state.flyStandard.roundTripFarePerPerson = 300; // $600 airfare
+    state.flyStandard.includeCheckedBags = true; // waived via AA card
+    state.flyStandard.preferredSeatUpgradePerPerson = 25; // $50 seat upgrade
+    state.flyBudget.roundTripFarePerPerson = 150; // $300 airfare
+
+    const aaCardRes = calculateOptimizerResults(state);
+    // Hotel gross = 4 * 175 * 1.11 = $777; on-folio F&B credit = $80; $50 Amex statement credit stays in card charge
+    const expectedHotelCardCharge = 777 - 80; // $697
+    const stdGround = aaCardRes.columns.fly_standard.groundAndParkingUsd;
+    expect(aaCardRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
+      stdGround + expectedHotelCardCharge,
+      4,
+    );
+    // Verify changing unusedQuarterlyCreditsCount (0 vs 2 quarters) does NOT reduce Surpass card spend
+    const stateZeroCredit = structuredClone(state);
+    stateZeroCredit.hilton.unusedQuarterlyCreditsCount = 0;
+    const zeroCreditRes = calculateOptimizerResults(stateZeroCredit);
+    expect(zeroCreditRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
+      aaCardRes.columns.fly_standard.totalCardSpendUsd,
+      4,
+    );
+
+    // Toggling airfarePaymentCard to Surpass adds airfare + airline ancillaries ($600 + $50) to Surpass spend
+    const surpassAirfareState = structuredClone(state);
+    surpassAirfareState.hilton.airfarePaymentCard = 'surpass';
+    const surpassAirfareRes = calculateOptimizerResults(surpassAirfareState);
+    expect(surpassAirfareRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
+      aaCardRes.columns.fly_standard.totalCardSpendUsd + 650,
+      4,
+    );
+    expect(surpassAirfareRes.columns.fly_budget.totalCardSpendUsd).toBeCloseTo(
+      aaCardRes.columns.fly_budget.totalCardSpendUsd +
+        surpassAirfareRes.columns.fly_budget.baseTransportUsd +
+        surpassAirfareRes.columns.fly_budget.ancillaryFeesUsd,
+      4,
+    );
+
+    // Gross, post-credit, and net effective cost math must remain completely unchanged across all modes
+    for (const mode of ['drive', 'fly_budget', 'fly_standard'] as const) {
+      expect(surpassAirfareRes.columns[mode].grossCashOutOfPocketUsd).toBeCloseTo(
+        aaCardRes.columns[mode].grossCashOutOfPocketUsd,
+        6,
+      );
+      expect(surpassAirfareRes.columns[mode].postCreditCashOutOfPocketUsd).toBeCloseTo(
+        aaCardRes.columns[mode].postCreditCashOutOfPocketUsd,
+        6,
+      );
+      expect(surpassAirfareRes.columns[mode].netEffectiveCostUsd).toBeCloseTo(
+        aaCardRes.columns[mode].netEffectiveCostUsd,
+        6,
+      );
+    }
+
+    // On an all-points stay with $0 incidentals, on-folio F&B credit must clamp hotel card charge at $0 (never negative)
+    const pointsState = structuredClone(state);
+    pointsState.hilton.bookingMode = 'points';
+    pointsState.hilton.awardIncidentalsUsd = 0;
+    const pointsRes = calculateOptimizerResults(pointsState);
+    expect(pointsRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(stdGround, 4);
+  });
+
+  it('resets Surpass spend milestones to $0 YTD with "Resets Jan 1, 2027 ($0 YTD)" when a 2027 trip is evaluated against 2026 YTD spend', () => {
+    const state = cloneDefaultState();
+    state.chosenMode = 'drive';
+    state.ytd.ytdSpendYear = 2026;
+    state.ytd.ytdSurpassSpend = 14500;
+    state.trip.startDate = '2027-01-19';
+    state.trip.endDate = '2027-01-23';
+
+    const res2027 = calculateOptimizerResults(state);
+    const tm2027 = res2027.tiersAndMilestones;
+    expect(tm2027.tripDepartureYear).toBe(2027);
+    expect(tm2027.ytdSpendYear).toBe(2026);
+    expect(tm2027.surpassCalendarYearReset).toBe(true);
+    expect(tm2027.surpassResetLabel).toBe('Resets Jan 1, 2027 ($0 YTD)');
+    expect(tm2027.beforeSurpassSpend).toBe(0);
+    expect(tm2027.afterSurpassSpend).toBeCloseTo(res2027.columns.drive.totalCardSpendUsd, 4);
+    expect(tm2027.fnrMilestone.beforePct).toBe(0);
+    expect(tm2027.fnrMilestone.unlockedBefore).toBe(false);
+    expect(tm2027.fnrMilestone.unlockedAfter).toBe(false);
+    expect(tm2027.fnrMilestone.remainingAfterUsd).toBeCloseTo(
+      15000 - res2027.columns.drive.totalCardSpendUsd,
+      4,
+    );
+
+    // Same-year trip (2026 departure vs 2026 YTD) adds 2026 trip charges to 2026 YTD and unlocks $15,000 FNR
+    const state2026 = structuredClone(state);
+    state2026.trip.startDate = '2026-12-26';
+    state2026.trip.endDate = '2026-12-30';
+    const res2026 = calculateOptimizerResults(state2026);
+    const tm2026 = res2026.tiersAndMilestones;
+    expect(tm2026.surpassCalendarYearReset).toBe(false);
+    expect(tm2026.surpassResetLabel).toBeNull();
+    expect(tm2026.beforeSurpassSpend).toBe(14500);
+    expect(tm2026.afterSurpassSpend).toBeCloseTo(
+      14500 + res2026.columns.drive.totalCardSpendUsd,
+      4,
+    );
+    expect(tm2026.fnrMilestone.unlockedAfter).toBe(true);
+    expect(tm2026.fnrMilestone.remainingAfterUsd).toBe(0);
+
+    // Calendar-year reset does not alter gross/net cost math
+    expect(res2027.columns.drive.grossCashOutOfPocketUsd).toBeCloseTo(
+      res2026.columns.drive.grossCashOutOfPocketUsd,
+      6,
+    );
+    expect(res2027.columns.drive.netEffectiveCostUsd).toBeCloseTo(
+      res2026.columns.drive.netEffectiveCostUsd,
+      6,
+    );
+  });
 });

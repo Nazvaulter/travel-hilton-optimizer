@@ -165,6 +165,7 @@ export function createDefaultOptimizerState(now: Date = new Date()): OptimizerSt
       selectedTier: 'diamond',
       hasSurpassCard: true,
       payWithSurpassCard: true,
+      airfarePaymentCard: 'aa_card',
       bookingMode: 'cash',
       nightlyCashRate: 175,
       taxRatePct: 11,
@@ -180,6 +181,7 @@ export function createDefaultOptimizerState(now: Date = new Date()): OptimizerSt
       tripsPerYearForFee: 4,
     },
     ytd: {
+      ytdSpendYear: 2026,
       ytdNights: 28,
       ytdStays: 12,
       ytdEligibleHiltonSpend: 5400,

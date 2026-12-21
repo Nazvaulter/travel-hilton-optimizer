@@ -48,6 +48,15 @@ export function Tab3HiltonEngine({
 
   const hasSurpassActive = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
   const spendBasisColumn = results.columns[chosenMode ?? 'drive'];
+  const airfarePaymentCard = hilton.airfarePaymentCard ?? 'aa_card';
+  const activeAirfareChargesUsd =
+    spendBasisColumn.mode === 'drive'
+      ? 0
+      : spendBasisColumn.baseTransportUsd + spendBasisColumn.ancillaryFeesUsd;
+  const excludedFnbFromCardUsd = Math.min(
+    hotel.activeStay.grossHotelCashUsd,
+    hotel.activeStay.fnbCreditValueUsd,
+  );
 
   const hiltonRatesUrl = useMemo(
     () =>
@@ -525,7 +534,7 @@ export function Tab3HiltonEngine({
 
             <div style={{ borderTop: '1px solid var(--rule-hairline)', paddingTop: '1rem' }}>
               <div className="field-label" style={{ marginBottom: '0.6rem' }}>
-                <span>2026 Year-to-Date Baseline (Before This Trip)</span>
+                <span>{tiersAndMilestones.ytdSpendYear} Year-to-Date Baseline (Before This Trip)</span>
                 <span className="field-hint">
                   Base Points do not qualify; {tiersAndMilestones.rolloverNightsTo2027} nights roll
                   into 2027
@@ -567,7 +576,18 @@ export function Tab3HiltonEngine({
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="input-ytd-surpass-spend">
-                    YTD Amex Surpass Spend
+                    <span>YTD Amex Surpass Spend</span>
+                    <select
+                      id="select-ytd-spend-year"
+                      aria-label="YTD spend year"
+                      className="select-control"
+                      style={{ width: 'auto', padding: '0.15rem 0.45rem', fontSize: '0.78rem' }}
+                      value={tiersAndMilestones.ytdSpendYear}
+                      onChange={(e) => onUpdateYtd({ ytdSpendYear: Number(e.target.value) })}
+                    >
+                      <option value={2026}>2026 YTD</option>
+                      <option value={2027}>2027 YTD</option>
+                    </select>
                   </label>
                   <NumericInput
                     id="input-ytd-surpass-spend"
@@ -742,9 +762,28 @@ export function Tab3HiltonEngine({
           <div className="sub-section-head">
             <h3 className="sub-section-title">Amex Surpass Spend Milestones</h3>
             <span className="sub-section-caption tabular-nums">
-              {spendBasisColumn.label} Card Spend: +{formatUsd(spendBasisColumn.totalCardSpendUsd)}
+              {spendBasisColumn.label} Surpass Spend: +
+              {formatUsd(tiersAndMilestones.tripSurpassSpendUsd)}
             </span>
           </div>
+
+          {tiersAndMilestones.surpassCalendarYearReset && tiersAndMilestones.surpassResetLabel ? (
+            <div
+              id="surpass-calendar-reset-banner"
+              className="editorial-note champagne tabular-nums"
+              style={{ padding: '0.6rem 0.85rem' }}
+            >
+              <strong>{tiersAndMilestones.surpassResetLabel}</strong>
+              <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                Trip departs in {tiersAndMilestones.tripDepartureYear} while YTD spend reflects{' '}
+                {tiersAndMilestones.ytdSpendYear} (
+                {formatUsd(tiersAndMilestones.recordedYtdSurpassSpendUsd)}). Calendar-year spend
+                resets Jan 1, {tiersAndMilestones.tripDepartureYear}, so{' '}
+                {tiersAndMilestones.tripDepartureYear} charges start from $0 YTD instead of adding
+                to {tiersAndMilestones.ytdSpendYear} spend.
+              </p>
+            </div>
+          ) : null}
 
           <div>
             <div className="hairline-progress-item">
@@ -767,8 +806,21 @@ export function Tab3HiltonEngine({
                 />
               </div>
               <span className="field-hint tabular-nums">
-                {formatUsd(tiersAndMilestones.beforeSurpassSpend)} YTD →{' '}
-                {formatUsd(tiersAndMilestones.afterSurpassSpend)} after trip ({spendBasisColumn.label})
+                {tiersAndMilestones.surpassCalendarYearReset &&
+                tiersAndMilestones.surpassResetLabel ? (
+                  <>
+                    {tiersAndMilestones.surpassResetLabel} →{' '}
+                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} after trip (
+                    {spendBasisColumn.label})
+                  </>
+                ) : (
+                  <>
+                    {formatUsd(tiersAndMilestones.beforeSurpassSpend)} YTD (
+                    {tiersAndMilestones.ytdSpendYear}) →{' '}
+                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} after trip (
+                    {spendBasisColumn.label})
+                  </>
+                )}
               </span>
             </div>
 
@@ -800,10 +852,66 @@ export function Tab3HiltonEngine({
                 />
               </div>
               <span className="field-hint">
-                Includes complimentary Gold, National Emerald Club Executive, and $50/qtr Hilton
-                credit.
+                Upgrades to Diamond through the end of the next calendar year (100% stay bonus,
+                executive lounge access, premium Wi-Fi at select properties).
               </span>
             </div>
+          </div>
+
+          <div
+            className="paper-panel tabular-nums"
+            style={{
+              padding: '0.75rem 0.95rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.45rem',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+              }}
+            >
+              <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--ink-primary)' }}>
+                Airfare Payment Card
+              </span>
+              <div className="segmented" role="group" aria-label="Airfare payment card">
+                <button
+                  id="btn-airfare-card-aa"
+                  type="button"
+                  disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
+                  className={`seg-btn ${airfarePaymentCard === 'aa_card' ? 'active' : ''}`}
+                  style={{ padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
+                  onClick={() => onUpdateHilton({ airfarePaymentCard: 'aa_card' })}
+                >
+                  AA Card
+                </button>
+                <button
+                  id="btn-airfare-card-surpass"
+                  type="button"
+                  disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
+                  className={`seg-btn ${airfarePaymentCard === 'surpass' ? 'active' : ''}`}
+                  style={{ padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
+                  onClick={() => onUpdateHilton({ airfarePaymentCard: 'surpass' })}
+                >
+                  Surpass
+                </button>
+              </div>
+            </div>
+            <p className="field-hint" style={{ margin: 0 }}>
+              {excludedFnbFromCardUsd > 0
+                ? `Counts only charges posted to Surpass: excludes ${formatUsd(excludedFnbFromCardUsd)} in on-folio MyWay F&B credits, while keeping the full hotel charge before any $50/qtr Amex statement credit.`
+                : 'Counts only charges posted to Surpass: on-folio MyWay F&B credits are excluded, while the full hotel charge before any $50/qtr Amex statement credit still counts.'}{' '}
+              {spendBasisColumn.mode === 'drive'
+                ? 'Drive mode has no airfare; this toggle applies when a flight mode is active.'
+                : airfarePaymentCard === 'aa_card'
+                  ? `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to the AA card and excluded from Surpass milestone spend.`
+                  : `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to Surpass and counted toward milestones.`}
+            </p>
           </div>
 
           <div className="paper-panel tabular-nums" style={{ padding: '0.85rem 1rem' }}>

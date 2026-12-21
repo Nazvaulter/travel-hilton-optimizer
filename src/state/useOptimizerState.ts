@@ -140,6 +140,10 @@ export function useOptimizerState() {
         }
       }
 
+      if (patch.americanAirlinesCard === false) {
+        nextHilton.airfarePaymentCard = 'surpass';
+      }
+
       return {
         ...prev,
         wallet: nextWallet,

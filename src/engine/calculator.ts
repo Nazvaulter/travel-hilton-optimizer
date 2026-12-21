@@ -29,6 +29,32 @@ function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+const DEFAULT_YTD_SPEND_YEAR = 2026;
+
+export function parseTripDepartureYear(
+  startDate: string | undefined,
+  fallbackYear: number = DEFAULT_YTD_SPEND_YEAR,
+): number {
+  if (typeof startDate === 'string') {
+    const match = /^(\d{4})-\d{2}-\d{2}$/.exec(startDate.trim());
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return fallbackYear;
+}
+
+function getHotelSurpassCardChargeUsd(activeStay: HotelStayValuation): number {
+  // Exclude on-folio MyWay F&B credits (they reduce the hotel bill before posting to the card),
+  // but do NOT exclude the $50/qtr Amex statement credit (the full hotel charge still posts to Surpass).
+  return Math.max(0, activeStay.grossHotelCashUsd - activeStay.fnbCreditValueUsd);
+}
+
+function isAirfarePaidOnSurpass(state: OptimizerState): boolean {
+  return state.hilton.airfarePaymentCard === 'surpass';
+}
+
 export function enforceTravelerCount(rawTravelers: number): 1 | 2 {
   if (!Number.isFinite(rawTravelers) || rawTravelers < 1.5) return 1;
   return 2;
@@ -613,13 +639,14 @@ function buildDriveColumn(
     pointValuationUsd,
   });
 
+  const hotelSurpassChargeUsd = getHotelSurpassCardChargeUsd(activeStay);
   const totalCardSpendUsd = useSurpassCard
     ? pumpFuelUsd +
       tollsUsd +
       enRouteHotelUsd +
       enRouteMealsUsd +
       destParkingUsd +
-      activeStay.grossHotelCashUsd
+      hotelSurpassChargeUsd
     : 0;
 
   const routeSourceLabel =
@@ -801,8 +828,12 @@ function buildFlyBudgetColumn(
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
+  const payAirfareOnSurpass = isAirfarePaidOnSurpass(state);
+  const hotelSurpassChargeUsd = getHotelSurpassCardChargeUsd(activeStay);
   const totalCardSpendUsd = useSurpassCard
-    ? baseAirfareUsd + ancillaryFeesUsd + ground.cardSpendUsd + activeStay.grossHotelCashUsd
+    ? (payAirfareOnSurpass ? baseAirfareUsd + ancillaryFeesUsd : 0) +
+      ground.cardSpendUsd +
+      hotelSurpassChargeUsd
     : 0;
 
   const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
@@ -968,8 +999,12 @@ function buildFlyStandardColumn(
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
+  const payAirfareOnSurpass = isAirfarePaidOnSurpass(state);
+  const hotelSurpassChargeUsd = getHotelSurpassCardChargeUsd(activeStay);
   const totalCardSpendUsd = useSurpassCard
-    ? baseAirfareUsd + ancillaryFeesUsd + ground.cardSpendUsd + activeStay.grossHotelCashUsd
+    ? (payAirfareOnSurpass ? baseAirfareUsd + ancillaryFeesUsd : 0) +
+      ground.cardSpendUsd +
+      hotelSurpassChargeUsd
     : 0;
 
   const carrierDisplay = flyStandard.carrierLabel || resolvedFees.profile.name;
@@ -1062,11 +1097,32 @@ export function calculateTierAndMilestoneProgress(
   const beforeEligibleSpend = clampNonNegative(ytd.ytdEligibleHiltonSpend);
   const afterEligibleSpend = beforeEligibleSpend + hotel.activeStay.eligibleBaseSpendUsd;
 
-  const beforeSurpassSpend = clampNonNegative(ytd.ytdSurpassSpend);
-  const afterSurpassSpend =
-    hasSurpassCard && hilton.payWithSurpassCard
-      ? beforeSurpassSpend + projectedCardSpendUsd
+  const ytdSpendYear =
+    typeof ytd.ytdSpendYear === 'number' && Number.isFinite(ytd.ytdSpendYear)
+      ? Math.round(ytd.ytdSpendYear)
+      : DEFAULT_YTD_SPEND_YEAR;
+  const tripDepartureYear = parseTripDepartureYear(trip.startDate, ytdSpendYear);
+  const surpassCalendarYearReset = tripDepartureYear > ytdSpendYear;
+  const surpassResetLabel = surpassCalendarYearReset
+    ? `Resets Jan 1, ${tripDepartureYear} ($0 YTD)`
+    : null;
+
+  const recordedYtdSurpassSpendUsd = clampNonNegative(ytd.ytdSurpassSpend);
+  const tripSurpassSpendUsd =
+    hasSurpassCard && hilton.payWithSurpassCard ? clampNonNegative(projectedCardSpendUsd) : 0;
+
+  const beforeSurpassSpend = surpassCalendarYearReset ? 0 : recordedYtdSurpassSpendUsd;
+  const afterSurpassSpend = surpassCalendarYearReset
+    ? tripSurpassSpendUsd
+    : tripDepartureYear === ytdSpendYear
+      ? beforeSurpassSpend + tripSurpassSpendUsd
       : beforeSurpassSpend;
+
+  const tierBeforeSurpassSpend = recordedYtdSurpassSpendUsd;
+  const tierAfterSurpassSpend =
+    tripDepartureYear === ytdSpendYear
+      ? recordedYtdSurpassSpendUsd + tripSurpassSpendUsd
+      : recordedYtdSurpassSpendUsd;
 
   const tierChecks: TierStatusCheck[] = HILTON_2026_TIER_ORDER.filter((id) => id !== 'member').map(
     (id) => {
@@ -1077,7 +1133,7 @@ export function calculateTierAndMilestoneProgress(
         stays: beforeStays,
         eligibleSpend: beforeEligibleSpend,
         hasSurpassCard,
-        surpassSpend: beforeSurpassSpend,
+        surpassSpend: tierBeforeSurpassSpend,
       });
       const qualifiedAfterTrip = check2026TierQualified({
         tier,
@@ -1085,7 +1141,7 @@ export function calculateTierAndMilestoneProgress(
         stays: afterStays,
         eligibleSpend: afterEligibleSpend,
         hasSurpassCard,
-        surpassSpend: afterSurpassSpend,
+        surpassSpend: tierAfterSurpassSpend,
       });
 
       const nightsProgressPct = Math.min(100, (afterNights / tier.nightsRequired) * 100);
@@ -1121,7 +1177,7 @@ export function calculateTierAndMilestoneProgress(
       } else if (
         id === 'diamond' &&
         hasSurpassCard &&
-        afterSurpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
+        tierAfterSurpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
         afterNights < tier.nightsRequired &&
         afterStays < tier.staysRequired &&
         afterEligibleSpend < tier.eligibleSpendRequired
@@ -1161,6 +1217,12 @@ export function calculateTierAndMilestoneProgress(
     afterEligibleSpend,
     beforeSurpassSpend,
     afterSurpassSpend,
+    tripSurpassSpendUsd,
+    recordedYtdSurpassSpendUsd,
+    tripDepartureYear,
+    ytdSpendYear,
+    surpassCalendarYearReset,
+    surpassResetLabel,
     rolloverNightsTo2027: HILTON_2026_POLICY_FLAGS.rolloverNights2026To2027,
     highestEarnedTierBefore: highestBefore,
     highestEarnedTierAfter: highestAfter,
