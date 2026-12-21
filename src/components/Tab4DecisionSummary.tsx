@@ -229,6 +229,17 @@ export function Tab4DecisionSummary({
           {(() => {
             const lowestNetCol = findLowestNetColumn(results.columnOrder);
             return results.columnOrder.map((col) => {
+              if (col.noMatchingFlightsLabel) {
+                return (
+                  <div key={col.mode} className="time-tradeoff-row">
+                    <div className="time-tradeoff-mode">
+                      <strong>{col.label}</strong>
+                      <span className="time-tradeoff-hours">—</span>
+                    </div>
+                    <div className="time-tradeoff-desc">{col.noMatchingFlightsLabel}</div>
+                  </div>
+                );
+              }
               const row = buildTimeTradeoffRow(col, lowestNetCol, driveCol, state.trip.nights);
               return (
                 <div key={row.mode} className="time-tradeoff-row">
@@ -277,26 +288,50 @@ export function Tab4DecisionSummary({
               <tr>
                 <td>Carrier / Route</td>
                 <td className="num">{driveCol.carrierSummaryLabel}</td>
-                <td className="num">{budgetCol.carrierSummaryLabel}</td>
-                <td className="num">{standardCol.carrierSummaryLabel}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel ?? budgetCol.carrierSummaryLabel}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel ?? standardCol.carrierSummaryLabel}
+                </td>
               </tr>
               <tr>
                 <td>Base Transport (Fuel/IRS vs. Base Airfare)</td>
                 <td className="num">{formatUsd(driveCol.baseTransportUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.baseTransportUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.baseTransportUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.baseTransportUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.baseTransportUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Bags / Seats / Tolls / En-Route</td>
                 <td className="num">{formatUsd(driveCol.ancillaryFeesUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.ancillaryFeesUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.ancillaryFeesUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.ancillaryFeesUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.ancillaryFeesUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Airport Access, Ground &amp; Parking</td>
                 <td className="num">{formatUsd(driveCol.groundAndParkingUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.groundAndParkingUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.groundAndParkingUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(budgetCol.groundAndParkingUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.groundAndParkingUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Hotel Gross Cash</td>
@@ -307,8 +342,16 @@ export function Tab4DecisionSummary({
               <tr className="subtotal-row">
                 <td>Gross Cash Out-of-Pocket</td>
                 <td className="num">{formatUsd(driveCol.grossCashOutOfPocketUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.grossCashOutOfPocketUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.grossCashOutOfPocketUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(budgetCol.grossCashOutOfPocketUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.grossCashOutOfPocketUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Surpass &amp; F&amp;B Credits Applied</td>
@@ -316,17 +359,29 @@ export function Tab4DecisionSummary({
                   -{formatUsd(driveCol.surpassCreditAppliedUsd + driveCol.fnbCashOffsetAppliedUsd, 2)}
                 </td>
                 <td className="num text-savings">
-                  -{formatUsd(budgetCol.surpassCreditAppliedUsd + budgetCol.fnbCashOffsetAppliedUsd, 2)}
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : `-${formatUsd(budgetCol.surpassCreditAppliedUsd + budgetCol.fnbCashOffsetAppliedUsd, 2)}`}
                 </td>
                 <td className="num text-savings">
-                  -{formatUsd(standardCol.surpassCreditAppliedUsd + standardCol.fnbCashOffsetAppliedUsd, 2)}
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : `-${formatUsd(standardCol.surpassCreditAppliedUsd + standardCol.fnbCashOffsetAppliedUsd, 2)}`}
                 </td>
               </tr>
               <tr className="subtotal-row">
                 <td>Post-Credit Cash Out-of-Pocket</td>
                 <td className="num">{formatUsd(driveCol.postCreditCashOutOfPocketUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.postCreditCashOutOfPocketUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.postCreditCashOutOfPocketUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(budgetCol.postCreditCashOutOfPocketUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.postCreditCashOutOfPocketUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Points Earned &amp; Value</td>
@@ -335,25 +390,51 @@ export function Tab4DecisionSummary({
                   {formatUsd(driveCol.totalPointsEarnedValueUsd, 2)})
                 </td>
                 <td className="num text-champagne">
-                  {formatPoints(budgetCol.totalPointsEarned)} (-
-                  {formatUsd(budgetCol.totalPointsEarnedValueUsd, 2)})
+                  {budgetCol.noMatchingFlightsLabel ? (
+                    '—'
+                  ) : (
+                    <>
+                      {formatPoints(budgetCol.totalPointsEarned)} (-
+                      {formatUsd(budgetCol.totalPointsEarnedValueUsd, 2)})
+                    </>
+                  )}
                 </td>
                 <td className="num text-champagne">
-                  {formatPoints(standardCol.totalPointsEarned)} (-
-                  {formatUsd(standardCol.totalPointsEarnedValueUsd, 2)})
+                  {standardCol.noMatchingFlightsLabel ? (
+                    '—'
+                  ) : (
+                    <>
+                      {formatPoints(standardCol.totalPointsEarned)} (-
+                      {formatUsd(standardCol.totalPointsEarnedValueUsd, 2)})
+                    </>
+                  )}
                 </td>
               </tr>
               <tr className="total-row">
                 <td>Net Effective Cost</td>
                 <td className="num">{formatUsd(driveCol.netEffectiveCostUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.netEffectiveCostUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.netEffectiveCostUsd, 2)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(budgetCol.netEffectiveCostUsd, 2)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatUsd(standardCol.netEffectiveCostUsd, 2)}
+                </td>
               </tr>
               <tr>
                 <td>Door-to-Door Travel Time</td>
                 <td className="num">{formatHours(driveCol.totalTravelHours)}</td>
-                <td className="num">{formatHours(budgetCol.totalTravelHours)}</td>
-                <td className="num">{formatHours(standardCol.totalTravelHours)}</td>
+                <td className="num">
+                  {budgetCol.noMatchingFlightsLabel ? '—' : formatHours(budgetCol.totalTravelHours)}
+                </td>
+                <td className="num">
+                  {standardCol.noMatchingFlightsLabel
+                    ? '—'
+                    : formatHours(standardCol.totalTravelHours)}
+                </td>
               </tr>
               <tr>
                 <td>2026 Hilton Status After Trip</td>

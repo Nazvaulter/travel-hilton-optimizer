@@ -24,6 +24,13 @@ import type {
   TravelModeId,
   TravelModeResult,
 } from '../types/optimizer';
+import {
+  DEFAULT_MAX_DURATION_MINUTES,
+  evaluateFlightSlotCap,
+  formatMaxStopsLabel,
+  normalizeMaxStops,
+  resolveBudgetSlotNotice,
+} from '../utils/flightStopFilter';
 
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -838,18 +845,27 @@ function buildFlyBudgetColumn(
 
   const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
   const stopsPart = flyBudget.stopsLabel || 'ULCC / Basic';
+  const activeMaxStops = normalizeMaxStops(trip.maxStops);
+  const capCheck = evaluateFlightSlotCap(flyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
+  const budgetSlotNotice = capCheck.violated
+    ? null
+    : resolveBudgetSlotNotice(flyBudget, state.flyStandard, activeMaxStops);
 
   return {
     mode: 'fly_budget',
     label: 'Fly Budget',
-    subtitle: flyBudget.slotNotice || `${carrierDisplay} · Explicit Ancillaries`,
-    carrierSummaryLabel: `${carrierDisplay} · ${stopsPart}`,
-    fareProvenanceLabel:
-      flyBudget.fareSource === 'live_serpapi'
+    subtitle:
+      capCheck.reason || budgetSlotNotice || `${carrierDisplay} · Explicit Ancillaries`,
+    carrierSummaryLabel: capCheck.reason ?? `${carrierDisplay} · ${stopsPart}`,
+    fareProvenanceLabel: capCheck.violated
+      ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
+      : flyBudget.fareSource === 'live_serpapi'
         ? 'LIVE · GOOGLE FLIGHTS'
         : 'MANUAL · ENTER LIVE FARE',
-    checkedBagWaiverLabel: resolvedFees.checkedBagWaiverLabel,
-    carryOnWaiverLabel: resolvedFees.carryOnWaiverLabel,
+    noMatchingFlightsLabel: capCheck.reason,
+    budgetSlotNotice,
+    checkedBagWaiverLabel: capCheck.violated ? null : resolvedFees.checkedBagWaiverLabel,
+    carryOnWaiverLabel: capCheck.violated ? null : resolvedFees.carryOnWaiverLabel,
     lines,
     baseTransportUsd,
     ancillaryFeesUsd,
@@ -1009,18 +1025,23 @@ function buildFlyStandardColumn(
 
   const carrierDisplay = flyStandard.carrierLabel || resolvedFees.profile.name;
   const stopsPart = flyStandard.stopsLabel || 'Main Cabin';
+  const activeMaxStops = normalizeMaxStops(trip.maxStops);
+  const capCheck = evaluateFlightSlotCap(flyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
 
   return {
     mode: 'fly_standard',
     label: 'Fly Standard',
-    subtitle: `${carrierDisplay} · Main Cabin`,
-    carrierSummaryLabel: `${carrierDisplay} · ${stopsPart}`,
-    fareProvenanceLabel:
-      flyStandard.fareSource === 'live_serpapi'
+    subtitle: capCheck.reason || `${carrierDisplay} · Main Cabin`,
+    carrierSummaryLabel: capCheck.reason ?? `${carrierDisplay} · ${stopsPart}`,
+    fareProvenanceLabel: capCheck.violated
+      ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
+      : flyStandard.fareSource === 'live_serpapi'
         ? 'LIVE · GOOGLE FLIGHTS'
         : 'MANUAL · ENTER LIVE FARE',
-    checkedBagWaiverLabel: resolvedFees.checkedBagWaiverLabel,
-    carryOnWaiverLabel: resolvedFees.carryOnWaiverLabel,
+    noMatchingFlightsLabel: capCheck.reason,
+    budgetSlotNotice: null,
+    checkedBagWaiverLabel: capCheck.violated ? null : resolvedFees.checkedBagWaiverLabel,
+    carryOnWaiverLabel: capCheck.violated ? null : resolvedFees.carryOnWaiverLabel,
     lines,
     baseTransportUsd,
     ancillaryFeesUsd,

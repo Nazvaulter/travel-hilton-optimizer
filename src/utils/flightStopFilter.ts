@@ -1,4 +1,7 @@
+import { ULCC_CARRIER_IDS } from '../data/airlineFees.ts';
 import type {
+  FlyBudgetInputs,
+  FlyStandardInputs,
   LiveFlightItinerary,
   MaxStopsOption,
   SerpApiStopsParam,
@@ -57,6 +60,145 @@ export function formatMaxStopsLabel(maxStops: MaxStopsOption): string {
 
 export function formatNoMatchingFlightsLabel(maxStops: MaxStopsOption): string {
   return `No flights match ${formatMaxStopsLabel(maxStops)}`;
+}
+
+export function parseStopsFromLabel(stopsLabel?: string | null): number | null {
+  if (!stopsLabel || typeof stopsLabel !== 'string') return null;
+  const trimmed = stopsLabel.trim();
+  if (!trimmed) return null;
+  if (/\b(nonstop|non-stop|direct)\b/i.test(trimmed)) return 0;
+  const match = /(\d+)\s*stop/i.exec(trimmed);
+  if (match) {
+    const count = Number(match[1]);
+    if (Number.isFinite(count) && count >= 0) return count;
+  }
+  return null;
+}
+
+export interface FlightSlotCapCheck {
+  violated: boolean;
+  reason: string | null;
+  stops: number | null;
+  oneWayFlightMinutes: number;
+}
+
+/**
+ * Checks whether a persisted or active FlyBudget/FlyStandard slot violates the
+ * active maxStops (0/1/2) or per-leg max_duration (default 900 min).
+ * Applies to live SerpApi slots (and any slot carrying a persisted 3+ stop itinerary).
+ */
+export function evaluateFlightSlotCap(
+  slot: FlyBudgetInputs | FlyStandardInputs,
+  maxStops: MaxStopsOption,
+  maxDurationMinutes: number = DEFAULT_MAX_DURATION_MINUTES,
+): FlightSlotCapCheck {
+  const safeMaxStops = normalizeMaxStops(maxStops);
+  const hardCap = Math.min(2, safeMaxStops);
+  const safeMaxDuration = normalizeMaxDurationMinutes(maxDurationMinutes);
+
+  const stops =
+    typeof slot.stopsCount === 'number' && Number.isFinite(slot.stopsCount) && slot.stopsCount >= 0
+      ? Math.round(slot.stopsCount)
+      : parseStopsFromLabel(slot.stopsLabel);
+
+  const layoverOrConnRT =
+    'layoverHoursRT' in slot ? slot.layoverHoursRT : slot.connectionHoursRT;
+  const derivedOneWayFlightMins = Math.round(
+    (Math.max(0, slot.flightHoursRT) + Math.max(0, layoverOrConnRT)) * 30,
+  );
+  const oneWayFlightMinutes =
+    typeof slot.oneWayDurationMinutes === 'number' &&
+    Number.isFinite(slot.oneWayDurationMinutes) &&
+    slot.oneWayDurationMinutes > 0
+      ? Math.round(slot.oneWayDurationMinutes)
+      : derivedOneWayFlightMins;
+
+  const isLiveSlot = slot.fareSource === 'live_serpapi';
+  const hasHardThreePlusStops = stops !== null && stops >= 3;
+
+  if (!isLiveSlot && !hasHardThreePlusStops) {
+    return {
+      violated: false,
+      reason: null,
+      stops,
+      oneWayFlightMinutes,
+    };
+  }
+
+  const exceedsStops = stops !== null && (stops > hardCap || stops >= 3);
+  const exceedsDuration = oneWayFlightMinutes > safeMaxDuration;
+
+  if (exceedsStops || exceedsDuration) {
+    return {
+      violated: true,
+      reason: formatNoMatchingFlightsLabel(safeMaxStops),
+      stops,
+      oneWayFlightMinutes,
+    };
+  }
+
+  return {
+    violated: false,
+    reason: null,
+    stops,
+    oneWayFlightMinutes,
+  };
+}
+
+/**
+ * Derives the Fly Budget duplicate/fallback notice at render time so that
+ * whenever Fly Budget and Fly Standard display the same non-ULCC itinerary
+ * (same carrier, duration, and stops, differing only by bags/seats), Fly Budget
+ * always shows "Same flight · no ULCC [active cap]" even for hydrated state.
+ */
+export function resolveBudgetSlotNotice(
+  flyBudget: FlyBudgetInputs,
+  flyStandard: FlyStandardInputs,
+  maxStops: MaxStopsOption,
+): string | null {
+  const safeMaxStops = normalizeMaxStops(maxStops);
+  const capLabel = formatMaxStopsLabel(safeMaxStops);
+
+  const budgetStops =
+    typeof flyBudget.stopsCount === 'number'
+      ? flyBudget.stopsCount
+      : parseStopsFromLabel(flyBudget.stopsLabel);
+  const standardStops =
+    typeof flyStandard.stopsCount === 'number'
+      ? flyStandard.stopsCount
+      : parseStopsFromLabel(flyStandard.stopsLabel);
+
+  const budgetFlightRT = Math.max(0, flyBudget.flightHoursRT) + Math.max(0, flyBudget.layoverHoursRT);
+  const standardFlightRT =
+    Math.max(0, flyStandard.flightHoursRT) + Math.max(0, flyStandard.connectionHoursRT);
+
+  const bothLive =
+    flyBudget.fareSource === 'live_serpapi' &&
+    flyStandard.fareSource === 'live_serpapi' &&
+    flyBudget.roundTripFarePerPerson > 0 &&
+    flyStandard.roundTripFarePerPerson > 0;
+
+  const sameItineraryId =
+    Boolean(flyBudget.selectedItineraryId) &&
+    flyBudget.selectedItineraryId === flyStandard.selectedItineraryId;
+
+  const sameFlightAttributes =
+    flyBudget.carrierId === flyStandard.carrierId &&
+    budgetStops !== null &&
+    standardStops !== null &&
+    budgetStops === standardStops &&
+    Math.abs(budgetFlightRT - standardFlightRT) < 0.05 &&
+    Math.abs(flyBudget.roundTripFarePerPerson - flyStandard.roundTripFarePerPerson) < 0.01;
+
+  if (bothLive && !ULCC_CARRIER_IDS.has(flyBudget.carrierId) && (sameItineraryId || sameFlightAttributes)) {
+    return `Same flight · no ULCC ${capLabel}`;
+  }
+
+  if (flyBudget.fareSource === 'live_serpapi' && flyBudget.slotNotice) {
+    return flyBudget.slotNotice;
+  }
+
+  return null;
 }
 
 /**

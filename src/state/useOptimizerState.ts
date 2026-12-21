@@ -23,7 +23,11 @@ import type {
   YtdStatusInputs,
 } from '../types/optimizer';
 import { formatCpp, formatHours, formatPoints, formatUsd } from '../utils/formatters';
-import { normalizeMaxStops } from '../utils/flightStopFilter';
+import {
+  DEFAULT_MAX_DURATION_MINUTES,
+  evaluateFlightSlotCap,
+  normalizeMaxStops,
+} from '../utils/flightStopFilter';
 
 const STORAGE_STATE_KEY = 'hilton_travel_optimizer_2026_v2';
 
@@ -33,7 +37,7 @@ function normalizeTravelers(val: unknown): 1 | 2 {
   return 2;
 }
 
-function mergeWithDefaultState(raw: unknown): OptimizerState {
+export function mergeWithDefaultState(raw: unknown): OptimizerState {
   const defaults = createDefaultOptimizerState();
   if (!raw || typeof raw !== 'object') {
     return defaults;
@@ -63,6 +67,57 @@ function mergeWithDefaultState(raw: unknown): OptimizerState {
     mergedTrip.quartersSpanned = rolled.quartersSpanned;
   }
 
+  const activeMaxStops = normalizeMaxStops(mergedTrip.maxStops);
+
+  let mergedFlyBudget: FlyBudgetInputs = {
+    ...defaults.flyBudget,
+    ...(candidate.flyBudget ?? {}),
+  };
+  if (
+    evaluateFlightSlotCap(mergedFlyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
+  ) {
+    mergedFlyBudget = {
+      ...mergedFlyBudget,
+      carrierId: defaults.flyBudget.carrierId,
+      carrierLabel: defaults.flyBudget.carrierLabel,
+      flightNumbersLabel: undefined,
+      stopsLabel: defaults.flyBudget.stopsLabel,
+      stopsCount: null,
+      oneWayDurationMinutes: null,
+      slotNotice: null,
+      fareSource: 'manual',
+      priceInsightLevel: null,
+      selectedItineraryId: null,
+      roundTripFarePerPerson: 0,
+      flightHoursRT: defaults.flyBudget.flightHoursRT,
+      layoverHoursRT: defaults.flyBudget.layoverHoursRT,
+    };
+  }
+
+  let mergedFlyStandard: FlyStandardInputs = {
+    ...defaults.flyStandard,
+    ...(candidate.flyStandard ?? {}),
+  };
+  if (
+    evaluateFlightSlotCap(mergedFlyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
+  ) {
+    mergedFlyStandard = {
+      ...mergedFlyStandard,
+      carrierId: defaults.flyStandard.carrierId,
+      carrierLabel: defaults.flyStandard.carrierLabel,
+      flightNumbersLabel: undefined,
+      stopsLabel: defaults.flyStandard.stopsLabel,
+      stopsCount: null,
+      oneWayDurationMinutes: null,
+      fareSource: 'manual',
+      priceInsightLevel: null,
+      selectedItineraryId: null,
+      roundTripFarePerPerson: 0,
+      flightHoursRT: defaults.flyStandard.flightHoursRT,
+      connectionHoursRT: defaults.flyStandard.connectionHoursRT,
+    };
+  }
+
   return {
     version: 2,
     chosenMode: chosen,
@@ -70,8 +125,8 @@ function mergeWithDefaultState(raw: unknown): OptimizerState {
     trip: mergedTrip,
     assumptions: { ...defaults.assumptions, ...(candidate.assumptions ?? {}) },
     drive: { ...defaults.drive, ...(candidate.drive ?? {}) },
-    flyBudget: { ...defaults.flyBudget, ...(candidate.flyBudget ?? {}) },
-    flyStandard: { ...defaults.flyStandard, ...(candidate.flyStandard ?? {}) },
+    flyBudget: mergedFlyBudget,
+    flyStandard: mergedFlyStandard,
     hilton: { ...defaults.hilton, ...(candidate.hilton ?? {}) },
     ytd: { ...defaults.ytd, ...(candidate.ytd ?? {}) },
   };
@@ -224,8 +279,16 @@ export function useOptimizerState() {
   const updateFlyBudget = (patch: Partial<FlyBudgetInputs>) => {
     setState((prev) => {
       const next = { ...prev.flyBudget, ...patch };
-      if (patch.fareSource === 'manual' && patch.slotNotice === undefined) {
-        next.slotNotice = null;
+      if (patch.fareSource === 'manual') {
+        if (patch.slotNotice === undefined) {
+          next.slotNotice = null;
+        }
+        if (patch.stopsCount === undefined) {
+          next.stopsCount = null;
+        }
+        if (patch.oneWayDurationMinutes === undefined) {
+          next.oneWayDurationMinutes = null;
+        }
       }
       if (patch.carrierId && patch.carrierId !== prev.flyBudget.carrierId) {
         const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
@@ -250,6 +313,14 @@ export function useOptimizerState() {
   const updateFlyStandard = (patch: Partial<FlyStandardInputs>) => {
     setState((prev) => {
       const next = { ...prev.flyStandard, ...patch };
+      if (patch.fareSource === 'manual') {
+        if (patch.stopsCount === undefined) {
+          next.stopsCount = null;
+        }
+        if (patch.oneWayDurationMinutes === undefined) {
+          next.oneWayDurationMinutes = null;
+        }
+      }
       if (patch.carrierId && patch.carrierId !== prev.flyStandard.carrierId) {
         const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
         next.carrierLabel = prof.name;
@@ -275,6 +346,8 @@ export function useOptimizerState() {
         carrierLabel: itinerary.airlineName,
         flightNumbersLabel: itinerary.flightNumbers.join(' / ') || undefined,
         stopsLabel: itinerary.stopsLabel,
+        stopsCount: itinerary.stops,
+        oneWayDurationMinutes: itinerary.oneWayDurationMinutes,
         slotNotice: options?.slotNotice ?? null,
         fareSource: 'live_serpapi',
         priceInsightLevel: itinerary.priceLevel ?? null,
@@ -295,6 +368,8 @@ export function useOptimizerState() {
         carrierLabel: itinerary.airlineName,
         flightNumbersLabel: itinerary.flightNumbers.join(' / ') || undefined,
         stopsLabel: itinerary.stopsLabel,
+        stopsCount: itinerary.stops,
+        oneWayDurationMinutes: itinerary.oneWayDurationMinutes,
         fareSource: 'live_serpapi',
         priceInsightLevel: itinerary.priceLevel ?? null,
         selectedItineraryId: itinerary.id,

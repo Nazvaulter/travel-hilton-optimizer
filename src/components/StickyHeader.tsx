@@ -75,23 +75,36 @@ export function StickyHeader({
                   <span className="masthead-mode-name">{col.label}</span>
                   {isChosen ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
                 </div>
-                <div className="masthead-mode-costs">
-                  <span className="masthead-cash-val">
-                    {formatUsd(col.postCreditCashOutOfPocketUsd)} cash
-                  </span>
-                  <span className="masthead-cost-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <span className="masthead-net-val">
-                    {formatUsd(col.netEffectiveCostUsd)} net
-                  </span>
-                </div>
-                <div className="masthead-mode-sub">
-                  <span>{formatHours(col.totalTravelHours)}</span>
-                  {col.mode !== 'drive' ? (
-                    <span className="masthead-mode-carrier"> · {col.carrierSummaryLabel}</span>
-                  ) : null}
-                </div>
+                {col.noMatchingFlightsLabel ? (
+                  <>
+                    <div className="masthead-mode-costs">
+                      <span className="masthead-mode-carrier">{col.noMatchingFlightsLabel}</span>
+                    </div>
+                    <div className="masthead-mode-sub">
+                      <span className="masthead-mode-carrier">Adjust Max Stops or enter manual fare</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="masthead-mode-costs">
+                      <span className="masthead-cash-val">
+                        {formatUsd(col.postCreditCashOutOfPocketUsd)} cash
+                      </span>
+                      <span className="masthead-cost-sep" aria-hidden="true">
+                        /
+                      </span>
+                      <span className="masthead-net-val">
+                        {formatUsd(col.netEffectiveCostUsd)} net
+                      </span>
+                    </div>
+                    <div className="masthead-mode-sub">
+                      <span>{formatHours(col.totalTravelHours)}</span>
+                      {col.mode !== 'drive' ? (
+                        <span className="masthead-mode-carrier"> · {col.carrierSummaryLabel}</span>
+                      ) : null}
+                    </div>
+                  </>
+                )}
               </button>
             );
           })}

@@ -163,7 +163,9 @@ export function Tab2CostEngine({
 
   const maxGrossBar = Math.max(
     1,
-    ...columnOrder.map((c) => c.transportSubtotalUsd + c.hotelCashAfterCreditUsd),
+    ...columnOrder
+      .filter((c) => !c.noMatchingFlightsLabel)
+      .map((c) => c.transportSubtotalUsd + c.hotelCashAfterCreditUsd),
   );
 
   const driveCol = columns.drive;
@@ -277,7 +279,10 @@ export function Tab2CostEngine({
     }
 
     if (flightsData?.status === 'ok' && itineraries.length > 0) {
-      const slotNotice = bucket === 'budget' ? flightsData.budgetSlotNotice : null;
+      const slotNotice =
+        bucket === 'budget'
+          ? (budgetCol.budgetSlotNotice ?? flightsData.budgetSlotNotice)
+          : null;
       return (
         <div className="itinerary-picker" style={{ marginBottom: '1rem' }}>
           <div className="itinerary-picker-head">
@@ -497,11 +502,13 @@ export function Tab2CostEngine({
               <td className="matrix-metric-label">Route / Carrier</td>
               {columnOrder.map((col) => (
                 <td key={col.mode} className="matrix-mode-cell">
-                  <div className="matrix-primary-text">{col.carrierSummaryLabel}</div>
+                  <div className="matrix-primary-text">
+                    {col.noMatchingFlightsLabel ?? col.carrierSummaryLabel}
+                  </div>
                   <div className="matrix-sub-tag">{col.fareProvenanceLabel}</div>
-                  {col.mode === 'fly_budget' && flyBudget.slotNotice ? (
+                  {col.mode === 'fly_budget' && !col.noMatchingFlightsLabel && col.budgetSlotNotice ? (
                     <div id="budget-slot-notice" className="matrix-sub-note">
-                      {flyBudget.slotNotice}
+                      {col.budgetSlotNotice}
                     </div>
                   ) : null}
                 </td>
@@ -513,10 +520,14 @@ export function Tab2CostEngine({
                 {formatUsd(driveCol.grossCashOutOfPocketUsd)}
               </td>
               <td id="budget-gross-total" className="matrix-num">
-                {formatUsd(budgetCol.grossCashOutOfPocketUsd)}
+                {budgetCol.noMatchingFlightsLabel
+                  ? '—'
+                  : formatUsd(budgetCol.grossCashOutOfPocketUsd)}
               </td>
               <td id="standard-gross-total" className="matrix-num">
-                {formatUsd(standardCol.grossCashOutOfPocketUsd)}
+                {standardCol.noMatchingFlightsLabel
+                  ? '—'
+                  : formatUsd(standardCol.grossCashOutOfPocketUsd)}
               </td>
             </tr>
             <tr className="matrix-subtotal-row">
@@ -525,10 +536,14 @@ export function Tab2CostEngine({
                 {formatUsd(driveCol.postCreditCashOutOfPocketUsd)}
               </td>
               <td id="budget-cash-total" className="matrix-num">
-                {formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}
+                {budgetCol.noMatchingFlightsLabel
+                  ? '—'
+                  : formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}
               </td>
               <td id="standard-cash-total" className="matrix-num">
-                {formatUsd(standardCol.postCreditCashOutOfPocketUsd)}
+                {standardCol.noMatchingFlightsLabel
+                  ? '—'
+                  : formatUsd(standardCol.postCreditCashOutOfPocketUsd)}
               </td>
             </tr>
             <tr className="matrix-net-row">
@@ -537,15 +552,25 @@ export function Tab2CostEngine({
                 {formatUsd(driveCol.netEffectiveCostUsd)}
               </td>
               <td id="budget-net-total" className="matrix-num matrix-hero-num">
-                {formatUsd(budgetCol.netEffectiveCostUsd)}
+                {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.netEffectiveCostUsd)}
               </td>
               <td id="standard-net-total" className="matrix-num matrix-hero-num">
-                {formatUsd(standardCol.netEffectiveCostUsd)}
+                {standardCol.noMatchingFlightsLabel
+                  ? '—'
+                  : formatUsd(standardCol.netEffectiveCostUsd)}
               </td>
             </tr>
             <tr>
               <td className="matrix-metric-label">Door-to-Door Time</td>
               {columnOrder.map((col) => {
+                if (col.noMatchingFlightsLabel) {
+                  return (
+                    <td key={col.mode} className="matrix-num">
+                      <div>—</div>
+                      <div className="matrix-sub-note">{col.noMatchingFlightsLabel}</div>
+                    </td>
+                  );
+                }
                 const lowestNetCol = findLowestNetColumn(columnOrder);
                 const compactTradeoff = formatCompactTradeoffLabel(col, lowestNetCol, driveCol);
                 return (
@@ -569,13 +594,17 @@ export function Tab2CostEngine({
               <td className="matrix-metric-label">Bags / Parking</td>
               {columnOrder.map((col) => (
                 <td key={col.mode} className="matrix-num">
-                  <span
-                    className={
-                      col.checkedBagWaiverLabel ? 'text-savings' : ''
-                    }
-                  >
-                    {summarizeBagAndParking(col)}
-                  </span>
+                  {col.noMatchingFlightsLabel ? (
+                    <span>—</span>
+                  ) : (
+                    <span
+                      className={
+                        col.checkedBagWaiverLabel ? 'text-savings' : ''
+                      }
+                    >
+                      {summarizeBagAndParking(col)}
+                    </span>
+                  )}
                 </td>
               ))}
             </tr>
@@ -644,6 +673,22 @@ export function Tab2CostEngine({
 
         <div className="nyt-bar-rows tabular-nums">
           {columnOrder.map((col) => {
+            if (col.noMatchingFlightsLabel) {
+              return (
+                <div key={col.mode} className="nyt-bar-row">
+                  <div className="nyt-bar-label">
+                    {col.label}
+                    <div style={{ fontSize: '0.78rem', fontWeight: 400, color: 'var(--ink-secondary)' }}>
+                      —
+                    </div>
+                  </div>
+                  <div className="nyt-bar-track" aria-label={`${col.label} no matching flights`} />
+                  <div className="nyt-bar-figures">
+                    <span style={{ color: 'var(--ink-secondary)' }}>{col.noMatchingFlightsLabel}</span>
+                  </div>
+                </div>
+              );
+            }
             const pct = (val: number) => `${Math.max(0, (val / maxGrossBar) * 100).toFixed(2)}%`;
             const offsetTotal =
               col.surpassCreditAppliedUsd +

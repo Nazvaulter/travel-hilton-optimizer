@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { fetchLiveFlights } from '../services/liveDataClient';
+import { createDefaultOptimizerState } from '../constants/presets';
+import { calculateOptimizerResults } from '../engine/calculator';
+import { CLIENT_CACHE_PREFIX, fetchLiveFlights } from '../services/liveDataClient';
+import { mergeWithDefaultState } from '../state/useOptimizerState';
 import type { FlightsApiResponse, LiveFlightItinerary } from '../types/optimizer';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
@@ -264,5 +267,174 @@ describe('flightStopFilter & client cache keys', () => {
     });
     expect(requestedUrls).toHaveLength(3);
     expect(requestedUrls[2]).toContain('max_duration=600');
+    expect(CLIENT_CACHE_PREFIX).toBe('hilton_optimizer_live_cache_v3:');
+  });
+
+  it('rejects persisted 3-stop / 43h 08m flights on hydration and at render/calc time under Nonstop or <=1 stop while keeping Drive intact', () => {
+    const base = createDefaultOptimizerState();
+    const baselineDrive = calculateOptimizerResults(base).columns.drive;
+
+    // Simulate pre-e599020 localStorage payload with stale American 3 stops (43h 08m RT = ~21h 34m/way)
+    const stalePersisted = structuredClone(base);
+    stalePersisted.trip.maxStops = 0; // Nonstop
+    stalePersisted.flyBudget = {
+      ...stalePersisted.flyBudget,
+      carrierId: 'american',
+      carrierLabel: 'American',
+      stopsLabel: '3 stops',
+      fareSource: 'live_serpapi',
+      selectedItineraryId: 'SAV-ABE_american_0_AA1-AA2-AA3-AA4',
+      roundTripFarePerPerson: 430,
+      flightHoursRT: 16.0,
+      layoverHoursRT: 22.43, // + 3.0 buffer + 1.7 ground = ~43h 08m RT
+      slotNotice: null,
+    };
+    stalePersisted.flyStandard = {
+      ...stalePersisted.flyStandard,
+      carrierId: 'american',
+      carrierLabel: 'American',
+      stopsLabel: '3 stops',
+      fareSource: 'live_serpapi',
+      selectedItineraryId: 'SAV-ABE_american_0_AA1-AA2-AA3-AA4',
+      roundTripFarePerPerson: 430,
+      flightHoursRT: 16.0,
+      connectionHoursRT: 22.43,
+    };
+
+    // 1) Render/calculation-time check rejects stale 3-stop / 43h 08m slots under BOTH Nonstop and <=1 stop
+    for (const activeCap of [0, 1] as const) {
+      const stateUnderCap = structuredClone(stalePersisted);
+      stateUnderCap.trip.maxStops = activeCap;
+      const expectedMsg = activeCap === 0 ? 'No flights match Nonstop' : 'No flights match <=1 stop';
+
+      const res = calculateOptimizerResults(stateUnderCap);
+      expect(res.columns.fly_budget.noMatchingFlightsLabel).toBe(expectedMsg);
+      expect(res.columns.fly_budget.carrierSummaryLabel).toBe(expectedMsg);
+      expect(res.columns.fly_budget.carrierSummaryLabel).not.toContain('3 stops');
+      expect(res.columns.fly_budget.fareProvenanceLabel).not.toContain('LIVE · GOOGLE FLIGHTS');
+
+      expect(res.columns.fly_standard.noMatchingFlightsLabel).toBe(expectedMsg);
+      expect(res.columns.fly_standard.carrierSummaryLabel).toBe(expectedMsg);
+      expect(res.columns.fly_standard.carrierSummaryLabel).not.toContain('3 stops');
+      expect(res.columns.fly_standard.fareProvenanceLabel).not.toContain('LIVE · GOOGLE FLIGHTS');
+
+      // Drive math must be completely untouched
+      expect(res.columns.drive.grossCashOutOfPocketUsd).toBeCloseTo(
+        baselineDrive.grossCashOutOfPocketUsd,
+        6,
+      );
+      expect(res.columns.drive.netEffectiveCostUsd).toBeCloseTo(
+        baselineDrive.netEffectiveCostUsd,
+        6,
+      );
+      expect(res.columns.drive.totalTravelHours).toBeCloseTo(baselineDrive.totalTravelHours, 6);
+    }
+
+    // 2) Hydration via mergeWithDefaultState purges stale pre-e599020 3-stop flights automatically
+    for (const activeCap of [0, 1] as const) {
+      const rawPersisted = structuredClone(stalePersisted);
+      rawPersisted.trip.maxStops = activeCap;
+      const hydrated = mergeWithDefaultState(rawPersisted);
+      expect(hydrated.flyBudget.fareSource).toBe('manual');
+      expect(hydrated.flyBudget.roundTripFarePerPerson).toBe(0);
+      expect(hydrated.flyBudget.stopsLabel).not.toContain('3 stops');
+      expect(hydrated.flyStandard.fareSource).toBe('manual');
+      expect(hydrated.flyStandard.roundTripFarePerPerson).toBe(0);
+      expect(hydrated.flyStandard.stopsLabel).not.toContain('3 stops');
+    }
+  });
+
+  it('always displays "Same flight · no ULCC <=1 stop" when Fly Budget and Fly Standard hold the same live non-ULCC itinerary, and discards stale v2 cache entries', async () => {
+    const state = createDefaultOptimizerState();
+    state.trip.maxStops = 1;
+    state.flyBudget = {
+      ...state.flyBudget,
+      carrierId: 'american',
+      carrierLabel: 'American',
+      stopsLabel: '1 stop',
+      stopsCount: 1,
+      oneWayDurationMinutes: 210,
+      fareSource: 'live_serpapi',
+      selectedItineraryId: 'SAV-ABE_american_0_AA101-AA202',
+      roundTripFarePerPerson: 295,
+      flightHoursRT: 5.2,
+      layoverHoursRT: 1.8,
+      slotNotice: null, // Simulate missing slotNotice
+    };
+    state.flyStandard = {
+      ...state.flyStandard,
+      carrierId: 'american',
+      carrierLabel: 'American',
+      stopsLabel: '1 stop',
+      stopsCount: 1,
+      oneWayDurationMinutes: 210,
+      fareSource: 'live_serpapi',
+      selectedItineraryId: 'SAV-ABE_american_0_AA101-AA202',
+      roundTripFarePerPerson: 295,
+      flightHoursRT: 5.2,
+      connectionHoursRT: 1.8,
+    };
+
+    const res1 = calculateOptimizerResults(state);
+    expect(res1.columns.fly_budget.noMatchingFlightsLabel).toBeNull();
+    expect(res1.columns.fly_budget.budgetSlotNotice).toBe('Same flight · no ULCC <=1 stop');
+
+    // Switching down to Nonstop immediately rejects both 1-stop live slots at render/calc time
+    state.trip.maxStops = 0;
+    const res0 = calculateOptimizerResults(state);
+    expect(res0.columns.fly_budget.noMatchingFlightsLabel).toBe('No flights match Nonstop');
+    expect(res0.columns.fly_standard.noMatchingFlightsLabel).toBe('No flights match Nonstop');
+
+    // Legacy v2 cache entries without stop/duration metadata are discarded and purged on read
+    const storage = createMemoryStorage();
+    storage.setItem(
+      'hilton_optimizer_live_cache_v2:flights:SAV:ABE:2027-01-19:2027-01-23:2:c1',
+      JSON.stringify({
+        savedAt: 1_000_000,
+        data: { status: 'ok', allItineraries: [makeItinerary({ stops: 3 })] },
+      }),
+    );
+
+    let fetchCount = 0;
+    const mockFetch: typeof fetch = async () => {
+      fetchCount += 1;
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          status: 'ok',
+          cached: false,
+          fetchedAt: '2026-12-20T12:00:00.000Z',
+          departureId: 'SAV',
+          arrivalId: 'ABE',
+          outboundDate: '2027-01-19',
+          returnDate: '2027-01-23',
+          adults: 2,
+          travelClass: 1,
+          stops: 2,
+          maxDurationMinutes: 900,
+          budgetSlotNotice: null,
+          priceInsights: null,
+          budgetItineraries: [],
+          standardItineraries: [],
+          allItineraries: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    await fetchLiveFlights({
+      departureId: 'SAV',
+      arrivalId: 'ABE',
+      outboundDate: '2027-01-19',
+      returnDate: '2027-01-23',
+      adults: 2,
+      fetchImpl: mockFetch,
+      storage,
+      nowMs: 1_000_500,
+    });
+    expect(fetchCount).toBe(1);
+    expect(
+      storage.getItem('hilton_optimizer_live_cache_v2:flights:SAV:ABE:2027-01-19:2027-01-23:2:c1'),
+    ).toBeNull();
   });
 });

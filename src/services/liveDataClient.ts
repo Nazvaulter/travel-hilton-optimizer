@@ -9,12 +9,40 @@ import type {
 import { computeRegionalFallbackGasPrice } from './gasPriceService';
 import { calculateRouteBetweenPlaces } from './locationRouteService';
 import {
+  filterItinerariesByStopCap,
   normalizeMaxDurationMinutes,
   normalizeSerpApiStops,
+  serpApiStopsToMaxStops,
 } from '../utils/flightStopFilter';
 
 export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v2:';
+export const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v3:';
+const LEGACY_CACHE_PREFIXES = [
+  'hilton_optimizer_live_cache_v1:',
+  'hilton_optimizer_live_cache_v2:',
+];
+
+const purgedStorages = new WeakSet<Storage>();
+
+export function purgeLegacyLiveCaches(storage?: Storage): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store || purgedStorages.has(store)) return;
+    purgedStorages.add(store);
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (k && LEGACY_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface ClientCacheEntry<T> {
   savedAt: number;
@@ -23,6 +51,7 @@ interface ClientCacheEntry<T> {
 
 function readClientCache<T>(key: string, storage?: Storage, nowMs = Date.now()): T | null {
   try {
+    purgeLegacyLiveCaches(storage);
     const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
     const raw = store?.getItem(`${CLIENT_CACHE_PREFIX}${key}`);
     if (!raw) return null;
@@ -58,7 +87,11 @@ export function clearLiveBrowserCache(storage?: Storage): void {
     const keysToDelete: string[] = [];
     for (let i = 0; i < store.length; i += 1) {
       const k = store.key(i);
-      if (k && k.startsWith(CLIENT_CACHE_PREFIX)) {
+      if (
+        k &&
+        (k.startsWith(CLIENT_CACHE_PREFIX) ||
+          LEGACY_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
+      ) {
         keysToDelete.push(k);
       }
     }
@@ -292,7 +325,18 @@ export async function fetchLiveFlights(params: {
 
   if (!params.forceRefresh) {
     const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
-    if (cached) return { ...cached, cached: true };
+    if (
+      cached &&
+      cached.stops === serpStops &&
+      cached.maxDurationMinutes === maxDurationMinutes
+    ) {
+      const maxAllowed = serpApiStopsToMaxStops(serpStops);
+      const cachedAll = cached.allItineraries ?? [];
+      const sanitizedAll = filterItinerariesByStopCap(cachedAll, maxAllowed, maxDurationMinutes);
+      if (sanitizedAll.length === cachedAll.length) {
+        return { ...cached, cached: true };
+      }
+    }
   }
 
   const fetchImpl = params.fetchImpl ?? fetch;

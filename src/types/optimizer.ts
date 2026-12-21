@@ -111,6 +111,8 @@ export interface FlyBudgetInputs {
   carrierLabel?: string;
   flightNumbersLabel?: string;
   stopsLabel?: string;
+  stopsCount?: number | null;
+  oneWayDurationMinutes?: number | null;
   slotNotice?: string | null;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
@@ -145,6 +147,8 @@ export interface FlyStandardInputs {
   carrierLabel?: string;
   flightNumbersLabel?: string;
   stopsLabel?: string;
+  stopsCount?: number | null;
+  oneWayDurationMinutes?: number | null;
   slotNotice?: string | null;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
@@ -421,6 +425,8 @@ export interface TravelModeResult {
   subtitle: string;
   carrierSummaryLabel: string;
   fareProvenanceLabel: string;
+  noMatchingFlightsLabel?: string | null;
+  budgetSlotNotice?: string | null;
   checkedBagWaiverLabel: string | null;
   carryOnWaiverLabel: string | null;
   lines: ColumnBreakdownLine[];

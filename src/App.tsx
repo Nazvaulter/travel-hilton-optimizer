@@ -28,6 +28,8 @@ import type {
 import {
   DEFAULT_MAX_DURATION_MINUTES,
   filterItinerariesByStopCap,
+  formatMaxStopsLabel,
+  formatNoMatchingFlightsLabel,
   maxStopsToSerpApiStops,
   normalizeMaxStops,
   selectBudgetAndStandardSlots,
@@ -73,7 +75,7 @@ export function App() {
     stateRef.current = state;
   }, [state]);
 
-  const results = useMemo(() => calculateOptimizerResults(state), [state]);
+  const rawResults = useMemo(() => calculateOptimizerResults(state), [state]);
   const maxStops: MaxStopsOption = normalizeMaxStops(state.trip.maxStops);
   // Quota-saving auto-fetch tier: <=1 stop & Nonstop share the cached stops=2 batch;
   // <=2 stops uses a separate cached stops=3 batch so toggling back stays instant & free.
@@ -483,6 +485,62 @@ export function App() {
     }
     return filterItinerariesByStopCap(out, maxStops, DEFAULT_MAX_DURATION_MINUTES);
   }, [pairFlightsData, checkedPairItineraries, flightsData, nonstopFlightsData, maxStops]);
+
+  const results = useMemo(() => {
+    const liveOkZeroMatch =
+      effectiveFlightsSelection.effectiveFlightsData?.status === 'ok' &&
+      effectiveFlightsSelection.slots.eligibleItineraries.length === 0;
+    if (!liveOkZeroMatch) return rawResults;
+
+    const noMatchMsg = formatNoMatchingFlightsLabel(maxStops);
+    const capTag = `${formatMaxStopsLabel(maxStops).toUpperCase()} CAP`;
+
+    const nextBudget =
+      state.flyBudget.fareSource === 'live_serpapi' && !rawResults.columns.fly_budget.noMatchingFlightsLabel
+        ? {
+            ...rawResults.columns.fly_budget,
+            subtitle: noMatchMsg,
+            carrierSummaryLabel: noMatchMsg,
+            fareProvenanceLabel: capTag,
+            noMatchingFlightsLabel: noMatchMsg,
+            budgetSlotNotice: null,
+            checkedBagWaiverLabel: null,
+            carryOnWaiverLabel: null,
+          }
+        : rawResults.columns.fly_budget;
+
+    const nextStandard =
+      state.flyStandard.fareSource === 'live_serpapi' &&
+      !rawResults.columns.fly_standard.noMatchingFlightsLabel
+        ? {
+            ...rawResults.columns.fly_standard,
+            subtitle: noMatchMsg,
+            carrierSummaryLabel: noMatchMsg,
+            fareProvenanceLabel: capTag,
+            noMatchingFlightsLabel: noMatchMsg,
+            budgetSlotNotice: null,
+            checkedBagWaiverLabel: null,
+            carryOnWaiverLabel: null,
+          }
+        : rawResults.columns.fly_standard;
+
+    if (
+      nextBudget === rawResults.columns.fly_budget &&
+      nextStandard === rawResults.columns.fly_standard
+    ) {
+      return rawResults;
+    }
+
+    return {
+      ...rawResults,
+      columns: {
+        drive: rawResults.columns.drive,
+        fly_budget: nextBudget,
+        fly_standard: nextStandard,
+      },
+      columnOrder: [rawResults.columns.drive, nextBudget, nextStandard],
+    };
+  }, [rawResults, effectiveFlightsSelection, maxStops, state.flyBudget.fareSource, state.flyStandard.fareSource]);
 
   const activeCheckedEmptyPairs = useMemo(() => {
     const suffix = `|s${maxStops}`;
