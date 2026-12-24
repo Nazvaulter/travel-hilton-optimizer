@@ -53,9 +53,9 @@ export function parseTripDepartureYear(
 }
 
 function getHotelSurpassCardChargeUsd(activeStay: HotelStayValuation): number {
-  // Exclude on-folio MyWay F&B credits (they reduce the hotel bill before posting to the card),
-  // but do NOT exclude the $50/qtr Amex statement credit (the full hotel charge still posts to Surpass).
-  return Math.max(0, activeStay.grossHotelCashUsd - activeStay.fnbCreditValueUsd);
+  // Full hotel charge (room + taxes + resort fees, or award folio charges) posts to Surpass
+  // before any $50/qtr Amex statement credit, matching the 12x Surpass card points basis.
+  return Math.max(0, activeStay.grossHotelCashUsd);
 }
 
 function isAirfarePaidOnSurpass(state: OptimizerState): boolean {
@@ -171,6 +171,11 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
     ? fnbEligibleGuests * clampNonNegative(hilton.dailyFnbValuePerPerson) * nights
     : 0;
 
+  const consecutiveNightBonusPoints = brand.consecutiveNightBonus
+    ? Math.floor(nights / brand.consecutiveNightBonus.everyNights) *
+      brand.consecutiveNightBonus.bonusPoints
+    : 0;
+
   // 1) CASH STAY EVALUATION
   const nightlyCashRate = clampNonNegative(hilton.nightlyCashRate);
   const taxRatePct = clampNonNegative(hilton.taxRatePct);
@@ -184,13 +189,16 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
   const cashSurpassCreditApplied = Math.min(cashGrossUsd, availableSurpassCreditUsd);
   const cashAfterCreditUsd = Math.max(0, cashGrossUsd - cashSurpassCreditApplied);
 
-  const cashEligibleBaseSpendUsd = cashRoomSubtotal + cashResortFees;
+  // 2026 Hilton Honors rule: resort/destination fees are excluded from Hilton Eligible Spend
+  // and Hilton Base/Elite points, while remaining in cashGrossUsd for Surpass 12x and card spend.
+  const cashEligibleBaseSpendUsd = cashRoomSubtotal;
   const cashBasePoints = Math.round(cashEligibleBaseSpendUsd * multipliers.basePerDollar);
   const cashElitePoints = Math.round(cashEligibleBaseSpendUsd * multipliers.eliteBonusPerDollar);
   const cashCardPoints = useSurpassForHotel
     ? Math.round(cashGrossUsd * multipliers.surpassPerDollar)
     : 0;
-  const cashTotalPoints = cashBasePoints + cashElitePoints + cashCardPoints;
+  const cashTotalPoints =
+    cashBasePoints + cashElitePoints + consecutiveNightBonusPoints + cashCardPoints;
   const cashPointsValueUsd = cashTotalPoints * pointValuationUsd;
 
   const cashNetEffectiveUsd =
@@ -214,6 +222,7 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
     eligibleBaseSpendUsd: cashEligibleBaseSpendUsd,
     basePointsEarned: cashBasePoints,
     eliteBonusPointsEarned: cashElitePoints,
+    brandBonusPointsEarned: consecutiveNightBonusPoints,
     surpassCardPointsEarned: cashCardPoints,
     totalHotelPointsEarned: cashTotalPoints,
     hotelPointsEarnedValueUsd: cashPointsValueUsd,
@@ -235,13 +244,25 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
   const totalPointsRedeemed = paidPointNights * pointsPerNight;
   const pointsRedeemedValueUsd = totalPointsRedeemed * pointValuationUsd;
 
+  const isSlhProperty =
+    brand.id === 'slh' ||
+    brand.excludesAwardFolioEarn === true ||
+    /\b(?:slh|small\s+luxury\s+hotels)\b/i.test(hilton.selectedPropertyName ?? '');
+
   const awardGrossUsd = clampNonNegative(hilton.awardIncidentalsUsd);
   const awardSurpassCreditApplied = Math.min(awardGrossUsd, availableSurpassCreditUsd);
   const awardAfterCreditUsd = Math.max(0, awardGrossUsd - awardSurpassCreditApplied);
+  const awardEligibleBaseSpendUsd = isSlhProperty ? 0 : awardGrossUsd;
+  const awardBasePoints = Math.round(awardEligibleBaseSpendUsd * multipliers.basePerDollar);
+  const awardElitePoints = Math.round(
+    awardEligibleBaseSpendUsd * multipliers.eliteBonusPerDollar,
+  );
   const awardCardPoints = useSurpassForHotel
     ? Math.round(awardGrossUsd * multipliers.surpassPerDollar)
     : 0;
-  const awardPointsEarnedValueUsd = awardCardPoints * pointValuationUsd;
+  const awardTotalPoints =
+    awardBasePoints + awardElitePoints + consecutiveNightBonusPoints + awardCardPoints;
+  const awardPointsEarnedValueUsd = awardTotalPoints * pointValuationUsd;
 
   const awardNetEffectiveUsd =
     awardGrossUsd +
@@ -262,11 +283,12 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
     surpassCreditAppliedUsd: awardSurpassCreditApplied,
     hotelCashAfterCreditUsd: awardAfterCreditUsd,
     amortizedCardFeeUsd,
-    eligibleBaseSpendUsd: 0,
-    basePointsEarned: 0,
-    eliteBonusPointsEarned: 0,
+    eligibleBaseSpendUsd: awardEligibleBaseSpendUsd,
+    basePointsEarned: awardBasePoints,
+    eliteBonusPointsEarned: awardElitePoints,
+    brandBonusPointsEarned: consecutiveNightBonusPoints,
     surpassCardPointsEarned: awardCardPoints,
-    totalHotelPointsEarned: awardCardPoints,
+    totalHotelPointsEarned: awardTotalPoints,
     hotelPointsEarnedValueUsd: awardPointsEarnedValueUsd,
     freeNightsApplied,
     paidPointNights,
@@ -733,16 +755,17 @@ function buildFlyBudgetColumn(
   const checkedBagFeesUsd = travelers * resolvedFees.checkedBagPerPersonUsd;
   const seatFeesUsd = travelers * resolvedFees.seatFeePerPersonUsd;
 
-  const airfarePts = useSurpassCard
+  const payAirfareOnSurpass = useSurpassCard && isAirfarePaidOnSurpass(state);
+  const airfarePts = payAirfareOnSurpass
     ? Math.round(baseAirfareUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
-  const carryOnPts = useSurpassCard
+  const carryOnPts = payAirfareOnSurpass
     ? Math.round(carryOnFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
-  const checkedBagPts = useSurpassCard
+  const checkedBagPts = payAirfareOnSurpass
     ? Math.round(checkedBagFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
-  const seatPts = useSurpassCard
+  const seatPts = payAirfareOnSurpass
     ? Math.round(seatFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
   const ancillaryFeesUsd = carryOnFeesUsd + checkedBagFeesUsd + seatFeesUsd;
@@ -770,7 +793,7 @@ function buildFlyBudgetColumn(
       label: `Base Airfare (${travelers} × $${flyBudget.roundTripFarePerPerson.toFixed(0)})`,
       amountUsd: baseAirfareUsd,
       pointsEarned: airfarePts,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
       note:
         flyBudget.fareSource === 'live_serpapi'
           ? 'LIVE · GOOGLE FLIGHTS'
@@ -788,7 +811,7 @@ function buildFlyBudgetColumn(
       label: `Carry-On Bags (${travelers} × $${resolvedFees.carryOnPerPersonUsd.toFixed(0)})`,
       amountUsd: carryOnFeesUsd,
       pointsEarned: carryOnPts,
-      surpassMultiplierLabel: useSurpassCard && carryOnFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && carryOnFeesUsd > 0 ? '3x' : undefined,
       note: resolvedFees.carryOnWaiverLabel ?? undefined,
     },
     {
@@ -796,7 +819,7 @@ function buildFlyBudgetColumn(
       label: `1st Checked Bag (${travelers} × $${resolvedFees.checkedBagPerPersonUsd.toFixed(0)})`,
       amountUsd: checkedBagFeesUsd,
       pointsEarned: checkedBagPts,
-      surpassMultiplierLabel: useSurpassCard && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x' : undefined,
       note:
         resolvedFees.checkedBagWaiverLabel ??
         (!flyBudget.includeCheckedBags ? 'Not selected' : undefined),
@@ -806,7 +829,7 @@ function buildFlyBudgetColumn(
       label: `Seat Selection (${travelers} × $${resolvedFees.seatFeePerPersonUsd.toFixed(0)})`,
       amountUsd: seatFeesUsd,
       pointsEarned: seatPts,
-      surpassMultiplierLabel: useSurpassCard && seatFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && seatFeesUsd > 0 ? '3x' : undefined,
     },
     ...ground.lines,
   ];
@@ -838,7 +861,6 @@ function buildFlyBudgetColumn(
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
-  const payAirfareOnSurpass = isAirfarePaidOnSurpass(state);
   const hotelSurpassChargeUsd = getHotelSurpassCardChargeUsd(activeStay);
   const totalCardSpendUsd = useSurpassCard
     ? (payAirfareOnSurpass ? baseAirfareUsd + ancillaryFeesUsd : 0) +
@@ -925,12 +947,17 @@ function buildFlyStandardColumn(
   const seatFeesUsd = travelers * clampNonNegative(flyStandard.preferredSeatUpgradePerPerson);
   const ancillaryFeesUsd = checkedBagFeesUsd + seatFeesUsd;
 
-  const airfarePts = useSurpassCard
+  const payAirfareOnSurpass = useSurpassCard && isAirfarePaidOnSurpass(state);
+  const airfarePts = payAirfareOnSurpass
     ? Math.round(baseAirfareUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
-  const ancillaryPts = useSurpassCard
-    ? Math.round(ancillaryFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+  const checkedBagPts = payAirfareOnSurpass
+    ? Math.round(checkedBagFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
     : 0;
+  const seatPts = payAirfareOnSurpass
+    ? Math.round(seatFeesUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+    : 0;
+  const ancillaryPts = checkedBagPts + seatPts;
 
   const ground = calculateFlightGroundAndAccess({
     nights,
@@ -954,7 +981,7 @@ function buildFlyStandardColumn(
       label: `Main Cabin Airfare (${travelers} × $${flyStandard.roundTripFarePerPerson.toFixed(0)})`,
       amountUsd: baseAirfareUsd,
       pointsEarned: airfarePts,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
       note:
         flyStandard.fareSource === 'live_serpapi'
           ? 'LIVE · GOOGLE FLIGHTS'
@@ -973,8 +1000,8 @@ function buildFlyStandardColumn(
         ? `1st Checked Bag (${travelers} × $${resolvedFees.checkedBagPerPersonUsd.toFixed(0)})`
         : 'Checked Bags (Not Added)',
       amountUsd: checkedBagFeesUsd,
-      pointsEarned: useSurpassCard ? Math.round(checkedBagFeesUsd * 3) : 0,
-      surpassMultiplierLabel: useSurpassCard && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      pointsEarned: checkedBagPts,
+      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x' : undefined,
       note: resolvedFees.checkedBagWaiverLabel ?? undefined,
     },
     ...(seatFeesUsd > 0
@@ -983,8 +1010,8 @@ function buildFlyStandardColumn(
             key: 'preferred_seat',
             label: `Seat Upgrade (${travelers} × $${flyStandard.preferredSeatUpgradePerPerson.toFixed(0)})`,
             amountUsd: seatFeesUsd,
-            pointsEarned: useSurpassCard ? Math.round(seatFeesUsd * 3) : 0,
-            surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+            pointsEarned: seatPts,
+            surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
           },
         ]
       : []),
@@ -1018,7 +1045,6 @@ function buildFlyStandardColumn(
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
-  const payAirfareOnSurpass = isAirfarePaidOnSurpass(state);
   const hotelSurpassChargeUsd = getHotelSurpassCardChargeUsd(activeStay);
   const totalCardSpendUsd = useSurpassCard
     ? (payAirfareOnSurpass ? baseAirfareUsd + ancillaryFeesUsd : 0) +
@@ -1112,20 +1138,32 @@ export function calculateTierAndMilestoneProgress(
   const { trip, ytd, hilton, wallet } = state;
   const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
   const nightsAdded = Math.max(1, Math.round(clampNonNegative(trip.nights)));
-  const beforeNights = Math.round(clampNonNegative(ytd.ytdNights));
-  const afterNights = beforeNights + nightsAdded;
-
-  const beforeStays = Math.round(clampNonNegative(ytd.ytdStays));
-  const afterStays = beforeStays + 1;
-
-  const beforeEligibleSpend = clampNonNegative(ytd.ytdEligibleHiltonSpend);
-  const afterEligibleSpend = beforeEligibleSpend + hotel.activeStay.eligibleBaseSpendUsd;
 
   const ytdSpendYear =
     typeof ytd.ytdSpendYear === 'number' && Number.isFinite(ytd.ytdSpendYear)
       ? Math.round(ytd.ytdSpendYear)
       : DEFAULT_YTD_SPEND_YEAR;
   const tripDepartureYear = parseTripDepartureYear(trip.startDate, ytdSpendYear);
+  const tripCheckoutYear = parseTripDepartureYear(trip.endDate, tripDepartureYear);
+
+  const hiltonCalendarYearReset = tripCheckoutYear > ytdSpendYear;
+  const hiltonResetLabel = hiltonCalendarYearReset
+    ? `Resets Jan 1, ${tripCheckoutYear} (0 nights / 0 stays / $0 YTD)`
+    : null;
+
+  const recordedYtdNights = Math.round(clampNonNegative(ytd.ytdNights));
+  const recordedYtdStays = Math.round(clampNonNegative(ytd.ytdStays));
+  const recordedYtdEligibleSpend = clampNonNegative(ytd.ytdEligibleHiltonSpend);
+
+  const beforeNights = hiltonCalendarYearReset ? 0 : recordedYtdNights;
+  const afterNights = beforeNights + nightsAdded;
+
+  const beforeStays = hiltonCalendarYearReset ? 0 : recordedYtdStays;
+  const afterStays = beforeStays + 1;
+
+  const beforeEligibleSpend = hiltonCalendarYearReset ? 0 : recordedYtdEligibleSpend;
+  const afterEligibleSpend = beforeEligibleSpend + hotel.activeStay.eligibleBaseSpendUsd;
+
   const surpassCalendarYearReset = tripDepartureYear > ytdSpendYear;
   const surpassResetLabel = surpassCalendarYearReset
     ? `Resets Jan 1, ${tripDepartureYear} ($0 YTD)`
@@ -1142,9 +1180,22 @@ export function calculateTierAndMilestoneProgress(
       ? beforeSurpassSpend + tripSurpassSpendUsd
       : beforeSurpassSpend;
 
-  const tierBeforeSurpassSpend = recordedYtdSurpassSpendUsd;
-  const tierAfterSurpassSpend =
-    tripDepartureYear === ytdSpendYear
+  // Spending $40K on Surpass in ytdSpendYear grants Diamond through the end of the next calendar year.
+  const priorYearDiamondViaSurpass =
+    hasSurpassCard &&
+    tripCheckoutYear <= ytdSpendYear + 1 &&
+    recordedYtdSurpassSpendUsd >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd;
+
+  const tierBeforeSurpassSpend = surpassCalendarYearReset
+    ? priorYearDiamondViaSurpass
+      ? recordedYtdSurpassSpendUsd
+      : 0
+    : recordedYtdSurpassSpendUsd;
+  const tierAfterSurpassSpend = surpassCalendarYearReset
+    ? priorYearDiamondViaSurpass
+      ? Math.max(recordedYtdSurpassSpendUsd, afterSurpassSpend)
+      : afterSurpassSpend
+    : tripDepartureYear === ytdSpendYear
       ? recordedYtdSurpassSpendUsd + tripSurpassSpendUsd
       : recordedYtdSurpassSpendUsd;
 
@@ -1168,13 +1219,33 @@ export function calculateTierAndMilestoneProgress(
         surpassSpend: tierAfterSurpassSpend,
       });
 
+      const qualifiedByStayActivityAfter = tier.requiresBothActivityAndSpend
+        ? (afterNights >= tier.nightsRequired || afterStays >= tier.staysRequired) &&
+          afterEligibleSpend >= tier.eligibleSpendRequired
+        : afterNights >= tier.nightsRequired ||
+          afterStays >= tier.staysRequired ||
+          afterEligibleSpend >= tier.eligibleSpendRequired;
+
       const nightsProgressPct = Math.min(100, (afterNights / tier.nightsRequired) * 100);
       const staysProgressPct = Math.min(100, (afterStays / tier.staysRequired) * 100);
       const spendProgressPct = Math.min(100, (afterEligibleSpend / tier.eligibleSpendRequired) * 100);
 
-      const overallProgressPct = tier.requiresBothActivityAndSpend
+      const rawOverallProgressPct = tier.requiresBothActivityAndSpend
         ? Math.min(Math.max(nightsProgressPct, staysProgressPct), spendProgressPct)
         : Math.max(nightsProgressPct, staysProgressPct, spendProgressPct);
+      const overallProgressPct = qualifiedAfterTrip ? 100 : rawOverallProgressPct;
+
+      let surpassBadge: string | null = null;
+      if (id === 'gold' && hasSurpassCard) {
+        surpassBadge = 'Included via Amex Surpass';
+      } else if (
+        id === 'diamond' &&
+        hasSurpassCard &&
+        tierAfterSurpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
+        !qualifiedByStayActivityAfter
+      ) {
+        surpassBadge = 'Unlocked via $40K Surpass spend';
+      }
 
       let remainingText = 'Qualified';
       if (!qualifiedAfterTrip) {
@@ -1186,27 +1257,21 @@ export function calculateTierAndMilestoneProgress(
             nRem === 0 || sRem === 0
               ? 'Activity met'
               : `${nRem} nights (or ${sRem} stays)`;
-          const spendPart = spRem === 0 ? 'Spend met' : `$${spRem.toLocaleString()} spend`;
+          const spendPart =
+            spRem === 0
+              ? 'Hilton eligible spend met'
+              : `$${spRem.toLocaleString()} Hilton eligible spend`;
           remainingText = `Need ${activityPart} + ${spendPart}`;
         } else {
           const nRem = Math.max(0, tier.nightsRequired - afterNights);
           const sRem = Math.max(0, tier.staysRequired - afterStays);
           const spRem = Math.max(0, tier.eligibleSpendRequired - afterEligibleSpend);
-          remainingText = `${nRem} nights OR ${sRem} stays OR $${spRem.toLocaleString()} spend`;
+          remainingText = `${nRem} nights OR ${sRem} stays OR $${spRem.toLocaleString()} Hilton eligible spend`;
         }
+      } else if (surpassBadge) {
+        remainingText = surpassBadge;
       } else if (!qualifiedBeforeTrip && qualifiedAfterTrip) {
         remainingText = 'Unlocked on this trip';
-      } else if (id === 'gold' && hasSurpassCard) {
-        remainingText = 'Included via Amex Surpass';
-      } else if (
-        id === 'diamond' &&
-        hasSurpassCard &&
-        tierAfterSurpassSpend >= AMEX_SURPASS_2026.spendMilestones.diamondUpgradeSpendUsd &&
-        afterNights < tier.nightsRequired &&
-        afterStays < tier.staysRequired &&
-        afterEligibleSpend < tier.eligibleSpendRequired
-      ) {
-        remainingText = 'Unlocked via $40K Surpass spend';
       }
 
       return {
@@ -1217,6 +1282,7 @@ export function calculateTierAndMilestoneProgress(
         staysProgressPct,
         spendProgressPct,
         overallProgressPct,
+        surpassBadge,
         remainingText,
       };
     },
@@ -1239,6 +1305,12 @@ export function calculateTierAndMilestoneProgress(
     afterStays,
     beforeEligibleSpend,
     afterEligibleSpend,
+    recordedYtdNights,
+    recordedYtdStays,
+    recordedYtdEligibleSpend,
+    tripCheckoutYear,
+    hiltonCalendarYearReset,
+    hiltonResetLabel,
     beforeSurpassSpend,
     afterSurpassSpend,
     tripSurpassSpendUsd,
@@ -1320,6 +1392,7 @@ export function calculateOptimizerResults(state: OptimizerState): OptimizerResul
   const travelers = enforceTravelerCount(state.trip.travelers);
   const hasSurpassCard = state.hilton.hasSurpassCard && state.wallet.amexHiltonSurpass;
   const useSurpassCard = hasSurpassCard && state.hilton.payWithSurpassCard;
+  const payAirfareOnSurpass = useSurpassCard && isAirfarePaidOnSurpass(state);
   const pointValuationUsd = clampNonNegative(state.assumptions.pointValuationUsd);
 
   const flyBudgetMaxRoundTripFarePerPerson = solveBreakEvenFarePerPerson({
@@ -1327,7 +1400,7 @@ export function calculateOptimizerResults(state: OptimizerState): OptimizerResul
     flyNetCost: flyBudget.netEffectiveCostUsd,
     currentFarePerPerson: clampNonNegative(state.flyBudget.roundTripFarePerPerson),
     travelers,
-    useSurpassCard,
+    useSurpassCard: payAirfareOnSurpass,
     pointValuationUsd,
   });
 
@@ -1336,7 +1409,7 @@ export function calculateOptimizerResults(state: OptimizerState): OptimizerResul
     flyNetCost: flyStandard.netEffectiveCostUsd,
     currentFarePerPerson: clampNonNegative(state.flyStandard.roundTripFarePerPerson),
     travelers,
-    useSurpassCard,
+    useSurpassCard: payAirfareOnSurpass,
     pointValuationUsd,
   });
 

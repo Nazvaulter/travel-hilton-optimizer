@@ -5,7 +5,7 @@ import type {
   TabId,
   TravelModeId,
 } from '../types/optimizer';
-import { formatHours, formatUsd } from '../utils/formatters';
+import { formatHours, formatPlaceDisplay, formatUsd } from '../utils/formatters';
 
 interface StickyHeaderProps {
   activeTab: TabId;
@@ -52,7 +52,8 @@ export function StickyHeader({
 
           <div className="masthead-meta tabular-nums">
             <span className="masthead-trip-summary">
-              {trip.origin || 'Origin'} → {trip.destination || 'Destination'} · {trip.nights}N ·{' '}
+              {formatPlaceDisplay(trip.origin) || 'Origin'} →{' '}
+              {formatPlaceDisplay(trip.destination) || 'Destination'} · {trip.nights}N ·{' '}
               {trip.travelers} {trip.travelers === 1 ? 'Adult' : 'Adults'}
             </span>
             <button

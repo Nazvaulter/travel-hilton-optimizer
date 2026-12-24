@@ -5,6 +5,7 @@ import {
 } from '../constants/hilton2026';
 import { DEFAULT_OPTIMIZER_STATE } from '../constants/presets';
 import type { OptimizerState } from '../types/optimizer';
+import { formatPlaceDisplay } from '../utils/formatters';
 import {
   calculateHotelStayEvaluation,
   calculateOptimizerResults,
@@ -246,6 +247,9 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
 
   it('caps quarterly Surpass credit at $50 per unused quarter and enforces 2026 Diamond Reserve dual-gate', () => {
     const state = cloneDefaultState();
+    state.ytd.ytdSpendYear = 2026;
+    state.trip.startDate = '2026-11-10';
+    state.trip.endDate = '2026-11-15';
     state.trip.nights = 5;
     state.hilton.bookingMode = 'cash';
     state.hilton.nightlyCashRate = 200;
@@ -297,7 +301,7 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     );
   });
 
-  it('attributes only actual Surpass charges: excludes on-folio MyWay F&B credits, keeps $50/qtr statement credit, and toggles airfare card without altering gross/net cost math', () => {
+  it('attributes full gross hotel bill to Surpass spend (without subtracting F&B credit) and gates airfare/ancillary Surpass 3x points on airfarePaymentCard', () => {
     const state = cloneDefaultState();
     state.trip.startDate = '2026-11-10';
     state.trip.endDate = '2026-11-14';
@@ -308,7 +312,7 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     state.hilton.taxRatePct = 11;
     state.hilton.includeResortFee = false;
     state.hilton.fnbEnabled = true;
-    state.hilton.dailyFnbValuePerPerson = 10; // $80 total on-folio MyWay F&B credit
+    state.hilton.dailyFnbValuePerPerson = 10; // $80 total MyWay F&B credit
     state.hilton.unusedQuarterlyCreditsCount = 1; // $50 Amex statement credit
     state.hilton.airfarePaymentCard = 'aa_card';
     state.chosenMode = 'fly_standard';
@@ -319,29 +323,44 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     state.flyBudget.roundTripFarePerPerson = 150; // $300 airfare
 
     const aaCardRes = calculateOptimizerResults(state);
-    // Hotel gross = 4 * 175 * 1.11 = $777; on-folio F&B credit = $80; $50 Amex statement credit stays in card charge
-    const expectedHotelCardCharge = 777 - 80; // $697
+    // Hotel gross = 4 * 175 * 1.11 = $777; full gross hotel charge posts to Surpass (aligned with 12x points)
+    const expectedHotelCardCharge = 777;
     const stdGround = aaCardRes.columns.fly_standard.groundAndParkingUsd;
     expect(aaCardRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
       stdGround + expectedHotelCardCharge,
       4,
     );
-    // Verify changing unusedQuarterlyCreditsCount (0 vs 2 quarters) does NOT reduce Surpass card spend
+
+    // Selecting aa_card earns 0 Surpass points on airfare and airline ancillaries
+    const stdAirfareLine = aaCardRes.columns.fly_standard.lines.find((l) => l.key === 'base_airfare')!;
+    const stdSeatLine = aaCardRes.columns.fly_standard.lines.find((l) => l.key === 'preferred_seat')!;
+    expect(stdAirfareLine.pointsEarned).toBe(0);
+    expect(stdSeatLine.pointsEarned).toBe(0);
+    const budgetAirfareLine = aaCardRes.columns.fly_budget.lines.find((l) => l.key === 'base_airfare')!;
+    const budgetCarryOnLine = aaCardRes.columns.fly_budget.lines.find((l) => l.key === 'carry_on')!;
+    expect(budgetAirfareLine.pointsEarned).toBe(0);
+    expect(budgetCarryOnLine.pointsEarned).toBe(0);
+
+    // Changing unusedQuarterlyCreditsCount or fnbEnabled does NOT reduce Surpass hotel card spend
     const stateZeroCredit = structuredClone(state);
     stateZeroCredit.hilton.unusedQuarterlyCreditsCount = 0;
+    stateZeroCredit.hilton.fnbEnabled = false;
     const zeroCreditRes = calculateOptimizerResults(stateZeroCredit);
     expect(zeroCreditRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
       aaCardRes.columns.fly_standard.totalCardSpendUsd,
       4,
     );
 
-    // Toggling airfarePaymentCard to Surpass adds airfare + airline ancillaries ($600 + $50) to Surpass spend
+    // Toggling airfarePaymentCard to Surpass adds airfare + airline ancillaries ($600 + $50) to Surpass spend and 3x points
     const surpassAirfareState = structuredClone(state);
     surpassAirfareState.hilton.airfarePaymentCard = 'surpass';
     const surpassAirfareRes = calculateOptimizerResults(surpassAirfareState);
     expect(surpassAirfareRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(
       aaCardRes.columns.fly_standard.totalCardSpendUsd + 650,
       4,
+    );
+    expect(surpassAirfareRes.columns.fly_standard.totalPointsEarned).toBe(
+      aaCardRes.columns.fly_standard.totalPointsEarned + Math.round(600 * 3) + Math.round(50 * 3),
     );
     expect(surpassAirfareRes.columns.fly_budget.totalCardSpendUsd).toBeCloseTo(
       aaCardRes.columns.fly_budget.totalCardSpendUsd +
@@ -350,7 +369,7 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       4,
     );
 
-    // Gross, post-credit, and net effective cost math must remain completely unchanged across all modes
+    // Gross and post-credit cash stay identical; Drive net stays identical; Fly net decreases by the 3x points value
     for (const mode of ['drive', 'fly_budget', 'fly_standard'] as const) {
       expect(surpassAirfareRes.columns[mode].grossCashOutOfPocketUsd).toBeCloseTo(
         aaCardRes.columns[mode].grossCashOutOfPocketUsd,
@@ -360,13 +379,37 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
         aaCardRes.columns[mode].postCreditCashOutOfPocketUsd,
         6,
       );
-      expect(surpassAirfareRes.columns[mode].netEffectiveCostUsd).toBeCloseTo(
-        aaCardRes.columns[mode].netEffectiveCostUsd,
-        6,
-      );
     }
+    expect(surpassAirfareRes.columns.drive.netEffectiveCostUsd).toBeCloseTo(
+      aaCardRes.columns.drive.netEffectiveCostUsd,
+      6,
+    );
+    expect(surpassAirfareRes.columns.fly_standard.netEffectiveCostUsd).toBeCloseTo(
+      aaCardRes.columns.fly_standard.netEffectiveCostUsd - 1950 * state.assumptions.pointValuationUsd,
+      6,
+    );
 
-    // On an all-points stay with $0 incidentals, on-folio F&B credit must clamp hotel card charge at $0 (never negative)
+    // Break-even fare solver matches Drive net cost accurately for both aa_card and surpass
+    const beAa = aaCardRes.breakEven.flyStandardMaxRoundTripFarePerPerson!;
+    const checkAa = structuredClone(state);
+    checkAa.flyStandard.roundTripFarePerPerson = beAa;
+    const resCheckAa = calculateOptimizerResults(checkAa);
+    expect(resCheckAa.columns.fly_standard.netEffectiveCostUsd).toBeCloseTo(
+      resCheckAa.columns.drive.netEffectiveCostUsd,
+      1,
+    );
+
+    const beSurpass = surpassAirfareRes.breakEven.flyStandardMaxRoundTripFarePerPerson!;
+    const checkSurpass = structuredClone(surpassAirfareState);
+    checkSurpass.flyStandard.roundTripFarePerPerson = beSurpass;
+    const resCheckSurpass = calculateOptimizerResults(checkSurpass);
+    expect(resCheckSurpass.columns.fly_standard.netEffectiveCostUsd).toBeCloseTo(
+      resCheckSurpass.columns.drive.netEffectiveCostUsd,
+      1,
+    );
+    expect(beSurpass).toBeGreaterThan(beAa);
+
+    // On an all-points stay with $0 room charges, hotel card charge is $0
     const pointsState = structuredClone(state);
     pointsState.hilton.bookingMode = 'points';
     pointsState.hilton.awardIncidentalsUsd = 0;
@@ -374,18 +417,133 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     expect(pointsRes.columns.fly_standard.totalCardSpendUsd).toBeCloseTo(stdGround, 4);
   });
 
-  it('resets Surpass spend milestones to $0 YTD with "Resets Jan 1, 2027 ($0 YTD)" when a 2027 trip is evaluated against 2026 YTD spend', () => {
+  it('excludes resort fees from Hilton eligible spend and Base/Elite points while keeping them in Surpass 12x and card spend', () => {
+    const state = cloneDefaultState();
+    state.trip.nights = 4;
+    state.hilton.brandId = 'hilton';
+    state.hilton.selectedTier = 'diamond';
+    state.hilton.bookingMode = 'cash';
+    state.hilton.nightlyCashRate = 200; // $800 room subtotal
+    state.hilton.taxRatePct = 10; // $80 taxes
+    state.hilton.includeResortFee = true;
+    state.hilton.dailyResortFee = 50; // $200 resort fees -> $1,080 gross
+    state.ytd.ytdSpendYear = 2026;
+    state.trip.startDate = '2026-10-10';
+    state.trip.endDate = '2026-10-14';
+    state.ytd.ytdEligibleHiltonSpend = 1000;
+
+    const res = calculateOptimizerResults(state);
+    expect(res.hotel.cashStay.roomSubtotalUsd).toBe(800);
+    expect(res.hotel.cashStay.resortFeesUsd).toBe(200);
+    expect(res.hotel.cashStay.grossHotelCashUsd).toBe(1080);
+
+    // Hilton eligible base spend excludes $200 resort fees
+    expect(res.hotel.cashStay.eligibleBaseSpendUsd).toBe(800);
+    expect(res.hotel.cashStay.basePointsEarned).toBe(8000); // 10x * $800
+    expect(res.hotel.cashStay.eliteBonusPointsEarned).toBe(8000); // 10x * $800
+    // Surpass 12x includes full $1,080 gross (room + tax + resort fees)
+    expect(res.hotel.cashStay.surpassCardPointsEarned).toBe(12960); // 12x * $1,080
+    expect(res.hotel.cashStay.totalHotelPointsEarned).toBe(28960);
+    // Hilton status eligible spend only adds $800, NOT $1,000
+    expect(res.tiersAndMilestones.afterEligibleSpend).toBe(1800);
+  });
+
+  it('awards Hilton Base + Elite points and Hilton Eligible Spend on award stay room charges (except SLH)', () => {
+    const state = cloneDefaultState();
+    state.trip.startDate = '2026-10-10';
+    state.trip.endDate = '2026-10-14';
+    state.trip.nights = 4;
+    state.hilton.brandId = 'hilton';
+    state.hilton.selectedTier = 'diamond';
+    state.hilton.bookingMode = 'points';
+    state.hilton.awardIncidentalsUsd = 200;
+    state.ytd.ytdSpendYear = 2026;
+    state.ytd.ytdEligibleHiltonSpend = 500;
+
+    const res = calculateOptimizerResults(state);
+    expect(res.hotel.pointsStay.eligibleBaseSpendUsd).toBe(200);
+    expect(res.hotel.pointsStay.basePointsEarned).toBe(2000); // 10x * $200
+    expect(res.hotel.pointsStay.eliteBonusPointsEarned).toBe(2000); // 10x * $200
+    expect(res.hotel.pointsStay.surpassCardPointsEarned).toBe(2400); // 12x * $200
+    expect(res.hotel.pointsStay.totalHotelPointsEarned).toBe(6400);
+    expect(res.tiersAndMilestones.afterEligibleSpend).toBe(700);
+
+    // SLH properties do NOT earn Hilton Base/Elite points or Hilton Eligible Spend on award folio
+    const slhState = structuredClone(state);
+    slhState.hilton.selectedPropertyName = 'Small Luxury Hotels - The Lindis (SLH)';
+    const slhRes = calculateOptimizerResults(slhState);
+    expect(slhRes.hotel.pointsStay.eligibleBaseSpendUsd).toBe(0);
+    expect(slhRes.hotel.pointsStay.basePointsEarned).toBe(0);
+    expect(slhRes.hotel.pointsStay.eliteBonusPointsEarned).toBe(0);
+    expect(slhRes.hotel.pointsStay.surpassCardPointsEarned).toBe(2400);
+    expect(slhRes.hotel.pointsStay.totalHotelPointsEarned).toBe(2400);
+    expect(slhRes.tiersAndMilestones.afterEligibleSpend).toBe(500);
+  });
+
+  it('models LivSmart Studios at 3x base points plus 3,000 bonus points per 10 consecutive nights and detects it by name', () => {
+    const detected = detectHiltonBrandFromPropertyName('LivSmart Studios by Hilton Kokomo');
+    expect(detected?.id).toBe('livsmart_studios');
+    expect(detected?.basePointsPerDollar).toBe(3);
+
+    const mult = getHiltonPerDollarMultipliers('livsmart_studios', 'diamond', true);
+    expect(mult.basePerDollar).toBe(3);
+    expect(mult.eliteBonusPerDollar).toBe(3);
+    expect(mult.surpassPerDollar).toBe(12);
+    expect(mult.totalPerDollar).toBe(18);
+
+    // 9 nights -> 0 consecutive-night bonus
+    const stay9 = cloneDefaultState();
+    stay9.trip.nights = 9;
+    stay9.hilton.brandId = 'livsmart_studios';
+    stay9.hilton.selectedTier = 'diamond';
+    stay9.hilton.nightlyCashRate = 100;
+    stay9.hilton.taxRatePct = 0;
+    stay9.hilton.includeResortFee = false;
+    const eval9 = calculateHotelStayEvaluation(stay9);
+    expect(eval9.cashStay.brandBonusPointsEarned).toBe(0);
+    expect(eval9.cashStay.basePointsEarned).toBe(2700); // 900 * 3
+    expect(eval9.cashStay.eliteBonusPointsEarned).toBe(2700); // 900 * 3
+    expect(eval9.cashStay.surpassCardPointsEarned).toBe(10800); // 900 * 12
+    expect(eval9.cashStay.totalHotelPointsEarned).toBe(16200);
+
+    // 10 nights -> +3,000 bonus points
+    const stay10 = structuredClone(stay9);
+    stay10.trip.nights = 10;
+    const eval10 = calculateHotelStayEvaluation(stay10);
+    expect(eval10.cashStay.brandBonusPointsEarned).toBe(3000);
+    expect(eval10.cashStay.totalHotelPointsEarned).toBe(3000 + 3000 + 3000 + 12000);
+
+    // 20 nights -> +6,000 bonus points
+    const stay20 = structuredClone(stay9);
+    stay20.trip.nights = 20;
+    const eval20 = calculateHotelStayEvaluation(stay20);
+    expect(eval20.cashStay.brandBonusPointsEarned).toBe(6000);
+  });
+
+  it('resets both Hilton YTD (nights/stays/eligible spend) and Surpass YTD spend to 0 on 2027 checkout and renders Surpass-unlocked tiers at 100%', () => {
     const state = cloneDefaultState();
     state.chosenMode = 'drive';
     state.ytd.ytdSpendYear = 2026;
+    state.ytd.ytdNights = 28;
+    state.ytd.ytdStays = 12;
+    state.ytd.ytdEligibleHiltonSpend = 5400;
     state.ytd.ytdSurpassSpend = 14500;
+    state.trip.nights = 4;
     state.trip.startDate = '2027-01-19';
     state.trip.endDate = '2027-01-23';
 
     const res2027 = calculateOptimizerResults(state);
     const tm2027 = res2027.tiersAndMilestones;
     expect(tm2027.tripDepartureYear).toBe(2027);
+    expect(tm2027.tripCheckoutYear).toBe(2027);
     expect(tm2027.ytdSpendYear).toBe(2026);
+    expect(tm2027.hiltonCalendarYearReset).toBe(true);
+    expect(tm2027.beforeNights).toBe(0);
+    expect(tm2027.afterNights).toBe(4);
+    expect(tm2027.beforeStays).toBe(0);
+    expect(tm2027.afterStays).toBe(1);
+    expect(tm2027.beforeEligibleSpend).toBe(0);
+    expect(tm2027.afterEligibleSpend).toBe(res2027.hotel.activeStay.eligibleBaseSpendUsd);
     expect(tm2027.surpassCalendarYearReset).toBe(true);
     expect(tm2027.surpassResetLabel).toBe('Resets Jan 1, 2027 ($0 YTD)');
     expect(tm2027.beforeSurpassSpend).toBe(0);
@@ -398,12 +556,41 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       4,
     );
 
-    // Same-year trip (2026 departure vs 2026 YTD) adds 2026 trip charges to 2026 YTD and unlocks $15,000 FNR
+    // Gold is unlocked via Amex Surpass -> 100% progress bar + explicit badge even with 4 nights
+    const goldCheck = tm2027.tierChecks.find((c) => c.tier.id === 'gold')!;
+    expect(goldCheck.qualifiedAfterTrip).toBe(true);
+    expect(goldCheck.overallProgressPct).toBe(100);
+    expect(goldCheck.surpassBadge).toBe('Included via Amex Surpass');
+
+    // $40K Surpass spend in 2026 unlocks Diamond through 2027 -> 100% progress bar + explicit badge
+    const diamondViaSurpassState = structuredClone(state);
+    diamondViaSurpassState.ytd.ytdSurpassSpend = 41000;
+    const diamondViaSurpassRes = calculateOptimizerResults(diamondViaSurpassState);
+    const diamondCheck = diamondViaSurpassRes.tiersAndMilestones.tierChecks.find(
+      (c) => c.tier.id === 'diamond',
+    )!;
+    expect(diamondCheck.qualifiedAfterTrip).toBe(true);
+    expect(diamondCheck.overallProgressPct).toBe(100);
+    expect(diamondCheck.surpassBadge).toBe('Unlocked via $40K Surpass spend');
+
+    // Dec 2026 check-in with Jan 2027 checkout resets Hilton YTD (credited by checkout year)
+    const crossoverState = structuredClone(state);
+    crossoverState.trip.startDate = '2026-12-30';
+    crossoverState.trip.endDate = '2027-01-03';
+    const crossoverRes = calculateOptimizerResults(crossoverState);
+    expect(crossoverRes.tiersAndMilestones.hiltonCalendarYearReset).toBe(true);
+    expect(crossoverRes.tiersAndMilestones.beforeNights).toBe(0);
+    expect(crossoverRes.tiersAndMilestones.afterNights).toBe(4);
+
+    // Same-year trip (2026 departure & checkout vs 2026 YTD) preserves 2026 YTD and unlocks $15,000 FNR
     const state2026 = structuredClone(state);
     state2026.trip.startDate = '2026-12-26';
     state2026.trip.endDate = '2026-12-30';
     const res2026 = calculateOptimizerResults(state2026);
     const tm2026 = res2026.tiersAndMilestones;
+    expect(tm2026.hiltonCalendarYearReset).toBe(false);
+    expect(tm2026.beforeNights).toBe(28);
+    expect(tm2026.afterNights).toBe(32);
     expect(tm2026.surpassCalendarYearReset).toBe(false);
     expect(tm2026.surpassResetLabel).toBeNull();
     expect(tm2026.beforeSurpassSpend).toBe(14500);
@@ -423,6 +610,14 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       res2026.columns.drive.netEffectiveCostUsd,
       6,
     );
+  });
+
+  it('title-cases place display strings while keeping 2-letter U.S. state abbreviations uppercase', () => {
+    expect(formatPlaceDisplay('bluffton, south carolina')).toBe('Bluffton, South Carolina');
+    expect(formatPlaceDisplay('allentown, pa')).toBe('Allentown, PA');
+    expect(formatPlaceDisplay('winston-salem, nc')).toBe('Winston-Salem, NC');
+    expect(formatPlaceDisplay('Bluffton, SC')).toBe('Bluffton, SC');
+    expect(formatPlaceDisplay('29910')).toBe('29910');
   });
 
   it('adds "+1 overnight stop each way" (2 nights lodging + 2 meal stops RT) to Drive cash, net cost, Surpass spend, and break-even fares', () => {
