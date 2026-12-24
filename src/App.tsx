@@ -777,6 +777,12 @@ export function App() {
         {activeTab === 'setup' ? (
           <Tab1TripSetup
             state={state}
+            baselineFlightsData={effectiveFlightsSelection.effectiveFlightsData}
+            quotaStatus={quotaStatus}
+            quotaNotice={quotaNotice}
+            hasCachedHotels={Boolean(hotelsData && hotelsData.status === 'ok')}
+            onQuotaExceeded={recordQuotaExceeded}
+            onSyncQuota={syncQuotaReadout}
             pairRankItineraries={combinedPairItineraries}
             pairRankLoading={pairFlightsLoading}
             pairRankConfigured={pairFlightsData?.configured ?? flightsData?.configured ?? false}

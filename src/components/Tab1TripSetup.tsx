@@ -14,12 +14,15 @@ import {
 } from '../services/locationRouteService';
 import type {
   DriveInputs,
+  FlightsApiResponse,
   FlyBudgetInputs,
   FlyStandardInputs,
   FuelGrade,
   GlobalAssumptions,
   LiveFlightItinerary,
   OptimizerState,
+  SerpQuotaExceededPayload,
+  SerpQuotaStatusResponse,
   TravelerCardWallet,
   TripBasics,
 } from '../types/optimizer';
@@ -37,10 +40,17 @@ import {
   type SavedTripSnapshot,
 } from '../utils/tripSnapshots';
 import { formatCpp, formatUsd } from '../utils/formatters';
+import { FlexibleDatesPanel } from './FlexibleDatesPanel';
 import { NumericInput } from './NumericInput';
 
 interface Tab1TripSetupProps {
   state: OptimizerState;
+  baselineFlightsData: FlightsApiResponse | null;
+  quotaStatus: SerpQuotaStatusResponse | null;
+  quotaNotice: SerpQuotaExceededPayload | null;
+  hasCachedHotels: boolean;
+  onQuotaExceeded: (payload: SerpQuotaExceededPayload) => void;
+  onSyncQuota: (forceRefresh?: boolean) => Promise<void>;
   pairRankItineraries: LiveFlightItinerary[];
   pairRankLoading: boolean;
   pairRankConfigured: boolean;
@@ -75,6 +85,12 @@ const CPP_QUICK_VALUES = [
 
 export function Tab1TripSetup({
   state,
+  baselineFlightsData,
+  quotaStatus,
+  quotaNotice,
+  hasCachedHotels,
+  onQuotaExceeded,
+  onSyncQuota,
   pairRankItineraries,
   pairRankLoading,
   pairRankConfigured,
@@ -803,6 +819,34 @@ export function Tab1TripSetup({
               />
             </div>
           </div>
+
+          <FlexibleDatesPanel
+            originIata={activeOriginIata || pairRankResult.topRows[0]?.originIata || ''}
+            destIata={activeDestIata || pairRankResult.topRows[0]?.destIata || ''}
+            startDate={trip.startDate}
+            endDate={trip.endDate}
+            nights={trip.nights}
+            travelers={trip.travelers}
+            maxStops={maxStops}
+            baselineFlightsData={baselineFlightsData}
+            quotaStatus={quotaStatus}
+            quotaNotice={quotaNotice}
+            hasCachedHotels={hasCachedHotels}
+            onUseDates={({ startDate: nextStart, endDate: nextEnd, nights: nextNights, originIata: nextOrigin, destIata: nextDest }) => {
+              onUpdateTrip({
+                startDate: nextStart,
+                endDate: nextEnd,
+                nights: nextNights,
+                originAirportIata: nextOrigin || undefined,
+                destAirportIata: nextDest || undefined,
+              });
+              if (nextOrigin && nextDest) {
+                syncAirportTransferHours(nextOrigin, nextDest);
+              }
+            }}
+            onQuotaExceeded={onQuotaExceeded}
+            onSyncQuota={onSyncQuota}
+          />
 
           <div className="field">
             <label className="field-label" htmlFor="input-trip-miles">

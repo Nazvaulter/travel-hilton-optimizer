@@ -1647,6 +1647,205 @@ select {
   color: var(--ink-secondary);
 }
 
+/* Collapsible +/-1 Week Flexible Dates Comparison (Tab 1) */
+.flex-dates-wrap {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+}
+
+.flex-dates-bar {
+  padding: 0.5rem 0;
+}
+
+.flex-dates-toggle {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  touch-action: manipulation;
+}
+
+.flex-dates-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.flex-dates-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.flex-dates-intro {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.flex-dates-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.flex-dates-cta-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.flex-scan-btn {
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  touch-action: manipulation;
+}
+
+.flex-credit-meta {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  text-align: right;
+}
+
+.flex-windows-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule-editorial);
+}
+
+.flex-window-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 0.7rem;
+  border-bottom: 1px solid var(--rule-hairline);
+  border-left: 3px solid transparent;
+  background-color: var(--bg-canvas);
+}
+
+.flex-window-row.active {
+  border-left-color: var(--hilton-navy);
+  background-color: var(--hilton-navy-tint);
+}
+
+.flex-window-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  min-width: 0;
+}
+
+.flex-window-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.45rem;
+}
+
+.flex-window-dates {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.flex-offset-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hilton-navy);
+  border: 1px solid var(--hilton-navy);
+  padding: 0.04rem 0.34rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.flex-source-tag {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.flex-window-iso {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.flex-window-summary {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.flex-window-insights {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.flex-window-fare {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.08rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.flex-fare-total {
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.flex-fare-sub,
+.flex-fare-delta {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.flex-window-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.flex-action-btn {
+  min-height: 44px;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.8125rem;
+  text-decoration: none;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.flex-empty-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.flex-preview-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+}
+
 .external-rate-link {
   display: inline-block;
   color: var(--hilton-navy);
@@ -1855,6 +2054,13 @@ select {
   .nyt-bar-figures {
     text-align: left;
   }
+  .flex-window-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .flex-window-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
 }
 
 @media (max-width: 680px) {
@@ -2001,6 +2207,37 @@ select {
   .nyt-table th,
   .nyt-table td {
     padding: 0.55rem 0.35rem;
+  }
+
+  .flex-dates-cta-group {
+    width: 100%;
+    align-items: stretch;
+  }
+  .flex-scan-btn {
+    width: 100%;
+  }
+  .flex-credit-meta {
+    text-align: left;
+  }
+  .flex-window-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.6rem 0.65rem;
+    padding: 0.7rem 0.55rem;
+  }
+  .flex-window-actions {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    width: 100%;
+  }
+  .flex-action-btn {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.45rem 0.5rem;
+    font-size: 0.78rem;
+    white-space: normal;
+    text-align: center;
   }
 }
 

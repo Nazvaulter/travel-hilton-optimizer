@@ -293,6 +293,56 @@ export async function fetchLiveGas(params: {
   };
 }
 
+function normalizeIataListClient(raw: string): string {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => /^[A-Z]{3}$/.test(c)),
+    ),
+  ).join(',');
+}
+
+export function getCachedLiveFlights(params: {
+  departureId: string;
+  arrivalId: string;
+  outboundDate: string;
+  returnDate: string;
+  adults: 1 | 2;
+  travelClass?: number;
+  stops?: number;
+  maxDurationMinutes?: number;
+  storage?: Storage;
+  nowMs?: number;
+}): FlightsApiResponse | null {
+  const dep = normalizeIataListClient(params.departureId);
+  const arr = normalizeIataListClient(params.arrivalId);
+  if (!dep || !arr || !params.outboundDate || !params.returnDate) return null;
+
+  const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const travelClass = params.travelClass ?? 1;
+  const serpStops = normalizeSerpApiStops(params.stops);
+  const maxDurationMinutes = normalizeMaxDurationMinutes(params.maxDurationMinutes);
+  const nowMs = params.nowMs ?? Date.now();
+  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}:s${serpStops}:d${maxDurationMinutes}`;
+
+  const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
+  if (
+    cached &&
+    cached.stops === serpStops &&
+    cached.maxDurationMinutes === maxDurationMinutes
+  ) {
+    const maxAllowed = serpApiStopsToMaxStops(serpStops);
+    const cachedAll = cached.allItineraries ?? [];
+    const sanitizedAll = filterItinerariesByStopCap(cachedAll, maxAllowed, maxDurationMinutes);
+    if (sanitizedAll.length === cachedAll.length) {
+      return { ...cached, cached: true };
+    }
+  }
+  return null;
+}
+
 export async function fetchLiveFlights(params: {
   departureId: string;
   arrivalId: string;
@@ -307,18 +357,8 @@ export async function fetchLiveFlights(params: {
   storage?: Storage;
   nowMs?: number;
 }): Promise<FlightsApiResponse> {
-  const normalizeList = (raw: string) =>
-    Array.from(
-      new Set(
-        raw
-          .split(',')
-          .map((c) => c.trim().toUpperCase())
-          .filter((c) => /^[A-Z]{3}$/.test(c)),
-      ),
-    ).join(',');
-
-  const dep = normalizeList(params.departureId);
-  const arr = normalizeList(params.arrivalId);
+  const dep = normalizeIataListClient(params.departureId);
+  const arr = normalizeIataListClient(params.arrivalId);
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
   const travelClass = params.travelClass ?? 1;
   const serpStops = normalizeSerpApiStops(params.stops);
@@ -327,19 +367,19 @@ export async function fetchLiveFlights(params: {
   const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}:s${serpStops}:d${maxDurationMinutes}`;
 
   if (!params.forceRefresh) {
-    const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
-    if (
-      cached &&
-      cached.stops === serpStops &&
-      cached.maxDurationMinutes === maxDurationMinutes
-    ) {
-      const maxAllowed = serpApiStopsToMaxStops(serpStops);
-      const cachedAll = cached.allItineraries ?? [];
-      const sanitizedAll = filterItinerariesByStopCap(cachedAll, maxAllowed, maxDurationMinutes);
-      if (sanitizedAll.length === cachedAll.length) {
-        return { ...cached, cached: true };
-      }
-    }
+    const cached = getCachedLiveFlights({
+      departureId: dep,
+      arrivalId: arr,
+      outboundDate: params.outboundDate,
+      returnDate: params.returnDate,
+      adults,
+      travelClass,
+      stops: serpStops,
+      maxDurationMinutes,
+      storage: params.storage,
+      nowMs,
+    });
+    if (cached) return cached;
   }
 
   const fetchImpl = params.fetchImpl ?? fetch;

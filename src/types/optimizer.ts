@@ -309,6 +309,50 @@ export interface FlightsApiResponse {
   allItineraries?: LiveFlightItinerary[];
 }
 
+export type FlexibleDateWindowStatus =
+  | 'ok'
+  | 'empty'
+  | 'error'
+  | 'quota_reached'
+  | 'unconfigured';
+
+export interface FlexibleDateWindowResult {
+  offsetDays: number;
+  label: string;
+  outboundDate: string;
+  returnDate: string;
+  tripLengthDays: number;
+  status: FlexibleDateWindowStatus;
+  source: 'live' | 'cached' | 'baseline';
+  fetchedAt: string;
+  bestItinerary: LiveFlightItinerary | null;
+  estimatedTotalFareUsd: number | null;
+  estimatedFarePerPersonUsd: number | null;
+  stopsLabel: string | null;
+  oneWayDurationMinutes: number | null;
+  airlineName: string | null;
+  priceInsights: FlightsApiResponse['priceInsights'];
+  message?: string | null;
+}
+
+export interface FlexibleFlightScanResult {
+  cacheKey: string;
+  originIata: string;
+  destIata: string;
+  baseStartDate: string;
+  baseEndDate: string;
+  tripLengthDays: number;
+  travelers: 1 | 2;
+  maxStops: MaxStopsOption;
+  maxDurationMinutes: number;
+  checkedAt: string;
+  fromCache: boolean;
+  creditsUsed: number;
+  windows: FlexibleDateWindowResult[];
+  quotaNotice: SerpQuotaExceededPayload | null;
+  statusMessage: string | null;
+}
+
 export interface LiveHotelProperty {
   id: string;
   name: string;
