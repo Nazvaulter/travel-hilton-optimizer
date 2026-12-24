@@ -56,7 +56,9 @@ export function DataProvenanceFooter({
       ? `${hotelsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE HOTELS (SERPAPI · ${hotelsData.properties.length} PROPERTIES)`
       : state.hilton.rateSource === 'live_serpapi'
         ? 'LIVE · GOOGLE HOTELS'
-        : 'MANUAL · ENTER HOTEL RATE';
+        : state.hilton.rateSource === 'brand_tier_estimate'
+          ? 'ESTIMATED · BRAND AVG'
+          : 'MANUAL · ENTER HOTEL RATE';
 
   const cardWaiversActive: string[] = [];
   if (results.columns.fly_budget.checkedBagWaiverLabel) {

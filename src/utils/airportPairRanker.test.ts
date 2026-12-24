@@ -4,6 +4,7 @@ import type { NearestAirportMatch } from '../data/usAirports';
 import type { LiveFlightItinerary } from '../types/optimizer';
 import {
   computePerMileGroundRateUsd,
+  correlateCityToNearbyAirports,
   formatMinutesCompact,
   rankAirportPairs,
 } from './airportPairRanker';
@@ -256,5 +257,53 @@ describe('airportPairRanker', () => {
     // <=2 stops picks the 2-stop flight but still hard-rejects the cheaper 3-stop flight
     const res2 = rankAirportPairs({ originMatches: origins, destMatches: dests, itineraries, state, maxStops: 2 });
     expect(res2.allRows[0].bestItinerary?.id).toBe('sav-abe-2stop');
+  });
+
+  it('correlates any U.S. city to its 3 nearest commercial airports (0 API credits) while preserving Bluffton SAV and Allentown ABE defaults', () => {
+    // Preserves Bluffton -> SAV default because SAV is within Bluffton's top-3 (HHH, SAV, CHS)
+    const bluffton = correlateCityToNearbyAirports({
+      query: 'Bluffton, SC',
+      lat: 32.2371,
+      lng: -80.8604,
+      preferredIata: 'SAV',
+    });
+    expect(bluffton.nearestAirports.map((m) => m.airport.iata)).toEqual(['HHH', 'SAV', 'CHS']);
+    expect(bluffton.selectedIata).toBe('SAV');
+    expect(bluffton.nearestAirports.every((m) => m.drivingMiles > 0)).toBe(true);
+
+    // Preserves Allentown -> ABE default
+    const allentown = correlateCityToNearbyAirports({
+      query: 'Allentown, PA',
+      lat: 40.6023,
+      lng: -75.4714,
+      preferredIata: 'ABE',
+    });
+    expect(allentown.nearestAirports.map((m) => m.airport.iata)).toEqual(['ABE', 'TTN', 'PHL']);
+    expect(allentown.selectedIata).toBe('ABE');
+
+    // Changing city from Bluffton (SAV) to Chicago automatically recalculates top-3 and replaces stale SAV
+    const chicago = correlateCityToNearbyAirports({
+      query: 'Chicago, IL',
+      preferredIata: 'SAV',
+    });
+    expect(chicago.nearestAirports).toHaveLength(3);
+    expect(chicago.nearestAirports.map((m) => m.airport.iata)).toContain('ORD');
+    expect(chicago.nearestAirports.map((m) => m.airport.iata)).toContain('MDW');
+    expect(chicago.selectedIata).not.toBe('SAV');
+
+    // Expanded regional coverage across the U.S. (e.g., Naples FL, Bozeman MT, Key West FL, Kailua-Kona HI)
+    const naples = correlateCityToNearbyAirports({ query: 'Naples, FL' });
+    expect(naples.nearestAirports).toHaveLength(3);
+    expect(naples.nearestAirports[0].airport.iata).toBe('RSW');
+
+    const bozeman = correlateCityToNearbyAirports({ query: 'Bozeman, MT' });
+    expect(bozeman.nearestAirports).toHaveLength(3);
+    expect(bozeman.nearestAirports[0].airport.iata).toBe('BZN');
+
+    const keyWest = correlateCityToNearbyAirports({ query: 'Key West, FL' });
+    expect(keyWest.nearestAirports[0].airport.iata).toBe('EYW');
+
+    const kona = correlateCityToNearbyAirports({ query: 'Kailua-Kona, HI' });
+    expect(kona.nearestAirports[0].airport.iata).toBe('KOA');
   });
 });

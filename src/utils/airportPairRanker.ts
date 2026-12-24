@@ -1,5 +1,10 @@
 import { resolveCarrierBagAndSeatFees } from '../data/airlineFees';
-import type { NearestAirportMatch } from '../data/usAirports';
+import {
+  extractUsStateCodeFromText,
+  findNearestAirports,
+  resolveLocalPlaceFallback,
+  type NearestAirportMatch,
+} from '../data/usAirports';
 import type {
   GlobalAssumptions,
   LiveFlightItinerary,
@@ -41,6 +46,75 @@ export interface AirportPairRankResult {
   allRows: RankedAirportPair[];
   pricedPairCount: number;
   missingPairCount: number;
+}
+
+export interface CityAirportCorrelation {
+  resolvedCoords: { lat: number; lng: number; stateCode: string | null } | null;
+  nearestAirports: NearestAirportMatch[];
+  selectedIata: string;
+  iataCsv: string;
+}
+
+/**
+ * Pure 0-credit correlation from a U.S. city query or coordinates to its 3 nearest
+ * commercial airports, preserving an existing preferred airport (e.g., Bluffton -> SAV,
+ * Allentown -> ABE) when it remains inside the top-3 proximity list.
+ */
+export function correlateCityToNearbyAirports(params: {
+  query: string;
+  lat?: number;
+  lng?: number;
+  stateCode?: string | null;
+  preferredIata?: string;
+  limit?: number;
+}): CityAirportCorrelation {
+  const limit = Math.max(1, params.limit ?? 3);
+  let resolvedCoords: { lat: number; lng: number; stateCode: string | null } | null = null;
+
+  if (
+    typeof params.lat === 'number' &&
+    typeof params.lng === 'number' &&
+    Number.isFinite(params.lat) &&
+    Number.isFinite(params.lng)
+  ) {
+    resolvedCoords = {
+      lat: params.lat,
+      lng: params.lng,
+      stateCode: params.stateCode ?? extractUsStateCodeFromText(params.query),
+    };
+  } else {
+    const local = resolveLocalPlaceFallback(params.query);
+    if (local) {
+      resolvedCoords = {
+        lat: local.lat,
+        lng: local.lng,
+        stateCode: local.stateCode,
+      };
+    }
+  }
+
+  if (!resolvedCoords) {
+    return {
+      resolvedCoords: null,
+      nearestAirports: [],
+      selectedIata: '',
+      iataCsv: '',
+    };
+  }
+
+  const nearestAirports = findNearestAirports(resolvedCoords.lat, resolvedCoords.lng, limit);
+  const normalizedPreferred = params.preferredIata?.trim().toUpperCase() ?? '';
+  const selectedIata =
+    normalizedPreferred && nearestAirports.some((m) => m.airport.iata === normalizedPreferred)
+      ? normalizedPreferred
+      : (nearestAirports[0]?.airport.iata ?? '');
+
+  return {
+    resolvedCoords,
+    nearestAirports,
+    selectedIata,
+    iataCsv: nearestAirports.map((m) => m.airport.iata).join(','),
+  };
 }
 
 const AIRPORT_DRIVE_AVG_MPH = 45;

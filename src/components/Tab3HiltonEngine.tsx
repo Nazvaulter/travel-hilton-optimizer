@@ -4,14 +4,20 @@ import {
   HILTON_2026_BRANDS,
   HILTON_2026_TIER_ORDER,
   HILTON_2026_TIERS,
+  HILTON_HOTEL_TIER_ORDER,
+  HILTON_HOTEL_TIERS,
+  getHiltonHotelTierForBrand,
 } from '../constants/hilton2026';
 import { buildHiltonSearchUrl } from '../services/deepLinks';
 import type {
   GlobalAssumptions,
+  HiltonHotelTierId,
   HiltonStayInputs,
   HiltonTierId,
   HotelsApiResponse,
   LiveHotelProperty,
+  NearbyHiltonProperty,
+  NearbyHiltonsApiResponse,
   OptimizerResults,
   OptimizerState,
   SerpQuotaExceededPayload,
@@ -25,9 +31,14 @@ interface Tab3HiltonEngineProps {
   results: OptimizerResults;
   hotelsData: HotelsApiResponse | null;
   hotelsLoading: boolean;
+  nearbyHiltonsData: NearbyHiltonsApiResponse | null;
+  nearbyHiltonsLoading: boolean;
   quotaNotice?: SerpQuotaExceededPayload | null;
+  onFindNearbyHiltons: (forceRefresh?: boolean) => Promise<void>;
   onCheckHotelRates: () => Promise<void>;
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
+  onApplyNearbyHilton: (property: NearbyHiltonProperty) => void;
+  onApplyTierQuickEstimate: (tierId: HiltonHotelTierId) => void;
   onApplyHotelProperty: (property: LiveHotelProperty) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
   onUpdateYtd: (patch: Partial<YtdStatusInputs>) => void;
@@ -56,14 +67,30 @@ function formatShortTimestamp(iso?: string | null): string | null {
   });
 }
 
+function formatNearbySourceBadge(data: NearbyHiltonsApiResponse | null): string {
+  if (!data) return '0 SerpApi credits';
+  const base =
+    data.source === 'google_places'
+      ? 'GOOGLE PLACES'
+      : data.source === 'overpass'
+        ? 'OPENSTREETMAP'
+        : 'CURATED LOCAL';
+  return data.cached ? `CACHED · ${base}` : base;
+}
+
 export function Tab3HiltonEngine({
   state,
   results,
   hotelsData,
   hotelsLoading,
+  nearbyHiltonsData,
+  nearbyHiltonsLoading,
   quotaNotice,
+  onFindNearbyHiltons,
   onCheckHotelRates,
   onUpdateHilton,
+  onApplyNearbyHilton,
+  onApplyTierQuickEstimate,
   onApplyHotelProperty,
   onUpdateAssumptions,
   onUpdateYtd,
@@ -76,6 +103,50 @@ export function Tab3HiltonEngine({
   const { cashStay, pointsStay, multipliers, effectiveTier } = hotel;
 
   const destinationDisplay = formatPlaceDisplay(trip.destination) || trip.destination;
+  const activeHotelTier = getHiltonHotelTierForBrand(hotel.brand.id);
+  const nearbyProperties = useMemo(
+    () => nearbyHiltonsData?.properties ?? [],
+    [nearbyHiltonsData],
+  );
+
+  const activeDropdownValue = useMemo(() => {
+    if (hilton.selectedPropertyId?.startsWith('tier_preset:')) {
+      return hilton.selectedPropertyId;
+    }
+    if (
+      hilton.selectedPropertyId &&
+      nearbyProperties.some((p) => p.id === hilton.selectedPropertyId)
+    ) {
+      return hilton.selectedPropertyId;
+    }
+    if (hilton.selectedPropertyName) {
+      const byName = nearbyProperties.find(
+        (p) => p.name.toLowerCase() === hilton.selectedPropertyName?.toLowerCase(),
+      );
+      if (byName) return byName.id;
+    }
+    return '';
+  }, [hilton.selectedPropertyId, hilton.selectedPropertyName, nearbyProperties]);
+
+  const rateSourceBadgeLabel =
+    hilton.rateSource === 'live_serpapi'
+      ? 'Live · Google Hotels'
+      : hilton.rateSource === 'brand_tier_estimate'
+        ? 'Estimated · Brand Avg'
+        : 'Manual';
+
+  const handleNearbySelectionChange = (val: string) => {
+    if (!val) return;
+    if (val.startsWith('tier_preset:')) {
+      const tierId = val.replace('tier_preset:', '') as HiltonHotelTierId;
+      onApplyTierQuickEstimate(tierId);
+      return;
+    }
+    const found = nearbyProperties.find((p) => p.id === val);
+    if (found) {
+      onApplyNearbyHilton(found);
+    }
+  };
   const hasSurpassActive = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
   const spendBasisColumn = results.columns[chosenMode ?? 'drive'];
   const airfarePaymentCard = hilton.airfarePaymentCard ?? 'aa_card';
@@ -220,10 +291,15 @@ export function Tab3HiltonEngine({
 
           <div className="field">
             <label className="field-label" htmlFor="input-hotel-rate">
-              <span>
-                Nightly Cash Rate ({hilton.rateSource === 'live_serpapi' ? 'Live' : 'Manual'})
+              <span>Nightly Cash Rate</span>
+              <span
+                id="hilton-rate-source-badge"
+                className={`provenance-tag ${
+                  hilton.rateSource === 'brand_tier_estimate' ? 'tier-estimate-badge' : ''
+                }`}
+              >
+                {rateSourceBadgeLabel}
               </span>
-              <span className="field-hint">Before {hilton.taxRatePct.toFixed(1)}% tax</span>
             </label>
             <NumericInput
               id="input-hotel-rate"
@@ -234,11 +310,15 @@ export function Tab3HiltonEngine({
                 onUpdateHilton({ nightlyCashRate: val, rateSource: 'manual' })
               }
             />
+            <span className="field-hint tabular-nums">
+              Before {hilton.taxRatePct.toFixed(1)}% tax · {activeHotelTier.label} avg ~
+              {formatUsd(activeHotelTier.midpointCashUsd, 0)}/nt
+            </span>
           </div>
 
           <div className="field">
             <label className="field-label" htmlFor="input-points-per-night">
-              Standard Award Rate
+              <span>Standard Award Rate</span>
               <span className="field-hint">
                 {pointsStay.freeNightsApplied > 0
                   ? `${pointsStay.paidPointNights} paid of ${trip.nights} nights`
@@ -250,8 +330,16 @@ export function Tab3HiltonEngine({
               value={hilton.pointsPerNight}
               decimals={0}
               suffix="pts/nt"
-              onChange={(val) => onUpdateHilton({ pointsPerNight: val })}
+              onChange={(val) =>
+                onUpdateHilton({
+                  pointsPerNight: val,
+                  rateSource: hilton.rateSource === 'live_serpapi' ? 'live_serpapi' : 'manual',
+                })
+              }
             />
+            <span className="field-hint tabular-nums">
+              Typical {activeHotelTier.label} range: {activeHotelTier.pointsRangeLabel}
+            </span>
           </div>
 
           <div className="field" style={{ gridColumn: '1 / -1' }}>
@@ -464,23 +552,165 @@ export function Tab3HiltonEngine({
         </div>
       </section>
 
-      {/* On-Demand Google Hotels Property Selector */}
-      <section className="sub-section">
+      {/* Proximity-Sorted Nearby Hiltons Dropdown (0 SerpApi credits) + On-Demand Live Rate Check */}
+      <section className="sub-section" id="nearby-hiltons-section">
         <div className="sub-section-head">
-          <h3 className="sub-section-title">Local Hilton Properties ({destinationDisplay})</h3>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <div>
+            <h3 className="sub-section-title">Nearby Hiltons ({destinationDisplay})</h3>
+            <span className="sub-section-caption tabular-nums">
+              Proximity-sorted directory &amp; 4-tier brand averages (0 SerpApi credits) ·{' '}
+              <span className="provenance-tag">{formatNearbySourceBadge(nearbyHiltonsData)}</span>
+            </span>
+          </div>
+          <div className="nearby-actions-head">
+            <button
+              id="btn-find-nearby-hiltons"
+              type="button"
+              className="btn btn-sm"
+              disabled={nearbyHiltonsLoading || !trip.destination.trim()}
+              onClick={() => void onFindNearbyHiltons(true)}
+            >
+              {nearbyHiltonsLoading ? 'Finding Hiltons...' : 'Find Nearby Hiltons'}
+            </button>
             <button
               id="btn-check-hotel-rate"
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm btn-primary"
               disabled={hotelsLoading || !trip.destination.trim()}
               onClick={() => void onCheckHotelRates()}
             >
-              {hotelsLoading ? 'Checking Hotel Rates...' : 'Check Hotel Rate'}
+              {hotelsLoading ? 'Checking Live Rate...' : 'Check Live Rate (1 search)'}
             </button>
+          </div>
+        </div>
+
+        <div className="field">
+          <label className="field-label" htmlFor="select-nearby-hilton">
+            <span>Select a Nearby Hilton Property or Offline Tier Average</span>
+            <span className="field-hint tabular-nums">
+              {nearbyProperties.length > 0
+                ? `${nearbyProperties.length} nearby properties sorted closest first`
+                : '4 offline tier estimates ready'}
+            </span>
+          </label>
+          <select
+            id="select-nearby-hilton"
+            className="select-control nearby-hilton-select tabular-nums"
+            value={activeDropdownValue}
+            onChange={(e) => handleNearbySelectionChange(e.target.value)}
+          >
+            <option value="">
+              {nearbyProperties.length > 0
+                ? `Choose from ${nearbyProperties.length} nearby Hiltons or select a tier average...`
+                : 'Choose a Tier Quick-Estimate / Custom Hilton...'}
+            </option>
+            {nearbyProperties.length > 0 ? (
+              <optgroup label={`Nearby Hiltons near ${destinationDisplay} (Closest First)`}>
+                {nearbyProperties.map((prop) => (
+                  <option key={prop.id} value={prop.id}>
+                    {prop.name} — {prop.distanceMiles.toFixed(1)} mi · {prop.basePointsPerDollar}x ·{' '}
+                    {prop.hotelTierLabel} (~{formatUsd(prop.estimatedCashUsd, 0)}/nt)
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            <optgroup label="Tier Quick-Estimate / Custom Hilton (Offline · 0 credits)">
+              {HILTON_HOTEL_TIER_ORDER.map((tierId) => {
+                const tier = HILTON_HOTEL_TIERS[tierId];
+                return (
+                  <option key={tierId} value={`tier_preset:${tierId}`}>
+                    Tier Quick-Estimate: {tier.label} — ~{formatUsd(tier.midpointCashUsd, 0)}/nt ·{' '}
+                    {tier.midpointPoints.toLocaleString()} pts/nt ({tier.pointsRangeLabel})
+                  </option>
+                );
+              })}
+            </optgroup>
+          </select>
+        </div>
+
+        {/* Selected Property / Tier Rich Details Card */}
+        <div className="paper-panel nearby-property-card tabular-nums" id="selected-hilton-card">
+          <div className="nearby-property-head">
+            <div className="nearby-property-title-group">
+              <strong className="nearby-property-name">
+                {hilton.selectedPropertyName || hotel.brand.name}
+              </strong>
+              <div className="nearby-property-badges">
+                <span className="provenance-tag">
+                  {hotel.brand.basePointsPerDollar}X BASE · {hotel.brand.name}
+                </span>
+                <span className="provenance-tag">{activeHotelTier.label}</span>
+                <span
+                  className={`provenance-tag ${
+                    hilton.rateSource === 'brand_tier_estimate'
+                      ? 'tier-estimate-badge'
+                      : hilton.rateSource === 'live_serpapi'
+                        ? 'text-savings'
+                        : ''
+                  }`}
+                >
+                  {rateSourceBadgeLabel}
+                </span>
+              </div>
+            </div>
+
+            <div className="nearby-property-rates">
+              <strong className="text-navy" style={{ fontSize: '1.05rem' }}>
+                {formatUsd(hilton.nightlyCashRate, 0)}/nt
+              </strong>
+              <span className="field-hint">
+                {hilton.pointsPerNight.toLocaleString()} pts/nt ({activeHotelTier.pointsRangeLabel})
+              </span>
+            </div>
+          </div>
+
+          <div className="nearby-property-meta">
+            {typeof hilton.selectedPropertyDistanceMiles === 'number' ? (
+              <span>
+                {hilton.selectedPropertyDistanceMiles.toFixed(1)} mi from {destinationDisplay}
+              </span>
+            ) : null}
+            {hilton.selectedPropertyAddress ? <span>{hilton.selectedPropertyAddress}</span> : null}
+            {typeof hilton.selectedPropertyRating === 'number' ? (
+              <span>
+                {hilton.selectedPropertyRating.toFixed(1)} rating
+                {typeof hilton.selectedPropertyReviewCount === 'number'
+                  ? ` (${hilton.selectedPropertyReviewCount.toLocaleString()} reviews)`
+                  : ''}
+              </span>
+            ) : null}
+          </div>
+
+          {hilton.selectedPropertyEditorialSummary ? (
+            <p className="nearby-property-summary">{hilton.selectedPropertyEditorialSummary}</p>
+          ) : null}
+
+          <div className="nearby-property-links">
+            {hilton.selectedPropertyWebsiteUri ? (
+              <a
+                id="link-selected-hotel-website"
+                className="external-rate-link nearby-link-btn"
+                href={hilton.selectedPropertyWebsiteUri}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Hotel Website →
+              </a>
+            ) : null}
+            {hilton.selectedPropertyGoogleMapsUri ? (
+              <a
+                id="link-selected-hotel-maps"
+                className="external-rate-link nearby-link-btn"
+                href={hilton.selectedPropertyGoogleMapsUri}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Google Maps →
+              </a>
+            ) : null}
             <a
               id="link-hilton-rates"
-              className="external-rate-link"
+              className="external-rate-link nearby-link-btn"
               href={hiltonRatesUrl}
               target="_blank"
               rel="noopener noreferrer"
@@ -490,9 +720,15 @@ export function Tab3HiltonEngine({
           </div>
         </div>
 
+        {nearbyHiltonsData?.message && nearbyProperties.length === 0 ? (
+          <p className="field-hint" style={{ margin: 0 }}>
+            {nearbyHiltonsData.message}
+          </p>
+        ) : null}
+
         {hotelsLoading ? (
           <div className="editorial-note">
-            Searching Hilton portfolio properties near {destinationDisplay}...
+            Querying live Google Hotels rates near {destinationDisplay}...
           </div>
         ) : hotelsData?.status === 'ok' && hotelsData.properties.length > 0 ? (
           <>
@@ -505,8 +741,8 @@ export function Tab3HiltonEngine({
                 <strong>
                   STALE · PRIOR DATES ({hotelsData.checkInDate} to {hotelsData.checkOutDate})
                 </strong>{' '}
-                — Your trip dates are now {trip.startDate} to {trip.endDate}. Click Check Hotel
-                Rate above to refresh Hilton rates for the current dates.
+                — Your trip dates are now {trip.startDate} to {trip.endDate}. Click Check Live Rate
+                (1 search) above to refresh Hilton rates for the current dates.
               </div>
             ) : (
               <div className="field-hint tabular-nums" style={{ marginBottom: '0.45rem' }}>
@@ -556,13 +792,14 @@ export function Tab3HiltonEngine({
             <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
               Next weekly allotment unlocks{' '}
               {hotelsData?.nextUnlockDate ?? quotaNotice?.nextUnlockDate ?? 'next week'}. Select
-              your Hilton brand above and enter your cash or points rate from Hilton.com.
+              any property or tier average above (0 credits) or enter your exact rate from
+              Hilton.com.
             </p>
           </div>
         ) : (
           <p className="field-hint" style={{ margin: 0 }}>
-            Live hotel lookups run on-demand so Refresh Live Data spends live searches only on
-            flights. Click Check Hotel Rate above to load properties near {destinationDisplay}.
+            Selecting any nearby property or tier above uses 0 SerpApi credits. Click Check Live
+            Rate (1 search) only when you want live date-specific Google Hotels pricing.
           </p>
         )}
       </section>

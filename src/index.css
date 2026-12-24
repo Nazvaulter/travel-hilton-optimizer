@@ -2459,6 +2459,114 @@ select {
   }
 }
 
+/* Nearby Hiltons Dropdown & Selected Property Details Card */
+.nearby-actions-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.nearby-hilton-select {
+  min-height: 44px;
+}
+
+.nearby-property-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.95rem 1.05rem;
+}
+
+.nearby-property-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.nearby-property-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.nearby-property-name {
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.nearby-property-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  align-items: center;
+}
+
+.tier-estimate-badge {
+  color: var(--accent-champagne);
+}
+
+.nearby-property-rates {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.12rem;
+  text-align: right;
+}
+
+.nearby-property-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.nearby-property-summary {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  border-left: 2px solid var(--rule-strong);
+  padding-left: 0.65rem;
+}
+
+.nearby-property-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 1.1rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.nearby-link-btn {
+  font-size: 0.8125rem;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .nearby-actions-head {
+    width: 100%;
+  }
+  .nearby-actions-head .btn {
+    flex: 1 1 auto;
+  }
+  .nearby-property-rates {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
 /* Print Stylesheet */
 @media print {
   .masthead .tab-nav,
