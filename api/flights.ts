@@ -444,7 +444,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const maxDurationMinutes =
     q.get('max_duration') !== null ? Number(q.get('max_duration')) : undefined;
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
-  const allowReserve = q.get('allow_reserve') === '1' || q.get('allow_reserve') === 'true';
 
   const result = await queryFlightsProxy({
     departureId,
@@ -456,7 +455,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     stops,
     maxDurationMinutes,
     refresh,
-    allowReserve,
   });
 
   const statusCode =

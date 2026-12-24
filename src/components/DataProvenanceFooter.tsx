@@ -46,17 +46,17 @@ export function DataProvenanceFooter({
 
   const flightsTag =
     flightsData?.status === 'ok'
-      ? `LIVE · GOOGLE FLIGHTS (SERPAPI · ${flightsData.departureId}–${flightsData.arrivalId})`
+      ? `${flightsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (SERPAPI · ${flightsData.departureId}–${flightsData.arrivalId})`
       : state.flyBudget.fareSource === 'live_serpapi' || state.flyStandard.fareSource === 'live_serpapi'
         ? 'LIVE · GOOGLE FLIGHTS'
-        : 'MANUAL · ENTER LIVE FARE (SERPAPI UNCONFIGURED)';
+        : 'MANUAL · ENTER LIVE FARE';
 
   const hotelsTag =
     hotelsData?.status === 'ok' && hotelsData.properties.length > 0
-      ? `LIVE · GOOGLE HOTELS (SERPAPI · ${hotelsData.properties.length} PROPERTIES)`
+      ? `${hotelsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE HOTELS (SERPAPI · ${hotelsData.properties.length} PROPERTIES)`
       : state.hilton.rateSource === 'live_serpapi'
         ? 'LIVE · GOOGLE HOTELS'
-        : 'MANUAL · ENTER HOTEL RATE (SERPAPI UNCONFIGURED)';
+        : 'MANUAL · ENTER HOTEL RATE';
 
   const cardWaiversActive: string[] = [];
   if (results.columns.fly_budget.checkedBagWaiverLabel) {
@@ -68,7 +68,7 @@ export function DataProvenanceFooter({
 
   const quotaFooterLabel =
     quotaStatus?.status === 'ok'
-      ? `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
+      ? `Live searches: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
       : null;
 
   return (
@@ -117,7 +117,7 @@ export function DataProvenanceFooter({
             className="field-hint tabular-nums"
             style={{ paddingTop: '0.35rem' }}
           >
-            Weekly SerpApi quota reached ({quotaNotice.used}/{quotaNotice.weekCeiling}
+            Weekly live search limit reached ({quotaNotice.used}/{quotaNotice.weekCeiling}
             {quotaNotice.week === 'reserve' ? ' reserve' : ` Week ${quotaNotice.week}`};{' '}
             {quotaNotice.monthlyUsed}/{quotaNotice.monthlyLimit} month). Showing cached or manual
             rates; next weekly allotment unlocks {quotaNotice.nextUnlockDate}.
@@ -131,8 +131,8 @@ export function DataProvenanceFooter({
                 <div className="provenance-item-title">Highway Distance &amp; Drive Time</div>
                 <div className="provenance-item-tag">{routeSourceTag}</div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Geocoded via OpenStreetMap Nominatim and routed via OSRM (`/api/route`, 6-hour
-                  cache) with 1.18x Haversine fallback when unreachable.
+                  Geocoded via OpenStreetMap Nominatim and routed via OSRM (<code>/api/route</code>,
+                  6-hour cache) with 1.18x Haversine fallback when unreachable.
                 </p>
               </div>
 
@@ -140,8 +140,8 @@ export function DataProvenanceFooter({
                 <div className="provenance-item-title">Retail Gasoline Prices</div>
                 <div className="provenance-item-tag">{gasTag}</div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Sourced via U.S. EIA Open Data API v2 (`/api/gas`, `EIA_API_KEY`, 6-hour cache)
-                  mapped to Origin &amp; Destination state PADD regions, or regional baseline.
+                  Sourced via U.S. EIA Open Data API v2 (<code>/api/gas</code>, 6-hour cache) mapped
+                  to Origin &amp; Destination state PADD regions, or regional baseline.
                 </p>
               </div>
 
@@ -151,9 +151,9 @@ export function DataProvenanceFooter({
                   {flightsTag} | {hotelsTag}
                 </div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Queried server-side via SerpApi `google_flights` (`/api/flights`) &amp;
-                  `google_hotels` (`/api/hotels`, 6-hour cache). Unconfigured keys always display
-                  explicit `MANUAL` provenance and pre-filled deep links rather than fake live quotes.
+                  Queried server-side via SerpApi Google Flights (<code>/api/flights</code>) &amp;
+                  Google Hotels (<code>/api/hotels</code>, 6-hour cache). When live search is
+                  unavailable, rates display explicit MANUAL provenance with pre-filled deep links.
                 </p>
               </div>
 
@@ -163,7 +163,7 @@ export function DataProvenanceFooter({
                   {HILTON_2026_POLICY_FLAGS.irsMileageCitation}
                 </div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  2026 Hilton Honors portfolio tiers (`10x` vs `5x` for Tru, Home2, Homewood Suites,
+                  2026 Hilton Honors portfolio tiers (10x vs. 5x for Tru, Home2, Homewood Suites,
                   Spark), Amex Surpass 12x/6x/4x/3x &amp; $50/qtr credit, and carrier bag waivers
                   {cardWaiversActive.length > 0 ? `: ${cardWaiversActive.join(', ')}.` : '.'}
                 </p>
@@ -172,7 +172,12 @@ export function DataProvenanceFooter({
 
             {lastRefreshedAt ? (
               <div className="field-hint tabular-nums" style={{ marginTop: '0.85rem' }}>
-                Last synced: {new Date(lastRefreshedAt).toLocaleString()}
+                Last updated: {new Date(lastRefreshedAt).toLocaleString()}
+                {flightsData?.status === 'ok'
+                  ? flightsData.cached
+                    ? ' (flight quote served from 6h cache)'
+                    : ' (live flight quote)'
+                  : ''}
               </div>
             ) : null}
           </div>

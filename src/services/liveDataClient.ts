@@ -20,6 +20,8 @@ import {
 
 export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v3:';
+export const MAX_CLIENT_CACHE_ENTRIES = 40;
+const FLEXIBLE_SCAN_CACHE_PREFIX = 'hilton_optimizer_flex_flights_v1:';
 const LEGACY_CACHE_PREFIXES = [
   'hilton_optimizer_live_cache_v1:',
   'hilton_optimizer_live_cache_v2:',
@@ -69,6 +71,53 @@ function readClientCache<T>(key: string, storage?: Storage, nowMs = Date.now()):
   }
 }
 
+export function pruneClientCache(
+  storage?: Storage,
+  nowMs = Date.now(),
+  maxEntries = MAX_CLIENT_CACHE_ENTRIES,
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    const validEntries: Array<{ key: string; savedAt: number }> = [];
+    const keysToDelete: string[] = [];
+
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (!k || !k.startsWith(CLIENT_CACHE_PREFIX)) continue;
+      const raw = store.getItem(k);
+      if (!raw) {
+        keysToDelete.push(k);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(raw) as Partial<ClientCacheEntry<unknown>>;
+        if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt >= CLIENT_CACHE_TTL_MS) {
+          keysToDelete.push(k);
+        } else {
+          validEntries.push({ key: k, savedAt: parsed.savedAt });
+        }
+      } catch {
+        keysToDelete.push(k);
+      }
+    }
+
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => a.savedAt - b.savedAt);
+      const excess = validEntries.length - maxEntries;
+      for (let i = 0; i < excess; i += 1) {
+        store.removeItem(validEntries[i].key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function writeClientCache<T>(
   key: string,
   data: T,
@@ -77,7 +126,9 @@ function writeClientCache<T>(
 ): void {
   try {
     const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
-    store?.setItem(`${CLIENT_CACHE_PREFIX}${key}`, JSON.stringify({ savedAt: nowMs, data }));
+    if (!store) return;
+    store.setItem(`${CLIENT_CACHE_PREFIX}${key}`, JSON.stringify({ savedAt: nowMs, data }));
+    pruneClientCache(store, nowMs, MAX_CLIENT_CACHE_ENTRIES);
   } catch {
     // ignore storage quota errors
   }
@@ -93,6 +144,7 @@ export function clearLiveBrowserCache(storage?: Storage): void {
       if (
         k &&
         (k.startsWith(CLIENT_CACHE_PREFIX) ||
+          k.startsWith(FLEXIBLE_SCAN_CACHE_PREFIX) ||
           LEGACY_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
       ) {
         keysToDelete.push(k);
@@ -293,6 +345,56 @@ export async function fetchLiveGas(params: {
   };
 }
 
+function normalizeIataListClient(raw: string): string {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => /^[A-Z]{3}$/.test(c)),
+    ),
+  ).join(',');
+}
+
+export function getCachedLiveFlights(params: {
+  departureId: string;
+  arrivalId: string;
+  outboundDate: string;
+  returnDate: string;
+  adults: 1 | 2;
+  travelClass?: number;
+  stops?: number;
+  maxDurationMinutes?: number;
+  storage?: Storage;
+  nowMs?: number;
+}): FlightsApiResponse | null {
+  const dep = normalizeIataListClient(params.departureId);
+  const arr = normalizeIataListClient(params.arrivalId);
+  if (!dep || !arr || !params.outboundDate || !params.returnDate) return null;
+
+  const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
+  const travelClass = params.travelClass ?? 1;
+  const serpStops = normalizeSerpApiStops(params.stops);
+  const maxDurationMinutes = normalizeMaxDurationMinutes(params.maxDurationMinutes);
+  const nowMs = params.nowMs ?? Date.now();
+  const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}:s${serpStops}:d${maxDurationMinutes}`;
+
+  const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
+  if (
+    cached &&
+    cached.stops === serpStops &&
+    cached.maxDurationMinutes === maxDurationMinutes
+  ) {
+    const maxAllowed = serpApiStopsToMaxStops(serpStops);
+    const cachedAll = cached.allItineraries ?? [];
+    const sanitizedAll = filterItinerariesByStopCap(cachedAll, maxAllowed, maxDurationMinutes);
+    if (sanitizedAll.length === cachedAll.length) {
+      return { ...cached, cached: true };
+    }
+  }
+  return null;
+}
+
 export async function fetchLiveFlights(params: {
   departureId: string;
   arrivalId: string;
@@ -307,18 +409,8 @@ export async function fetchLiveFlights(params: {
   storage?: Storage;
   nowMs?: number;
 }): Promise<FlightsApiResponse> {
-  const normalizeList = (raw: string) =>
-    Array.from(
-      new Set(
-        raw
-          .split(',')
-          .map((c) => c.trim().toUpperCase())
-          .filter((c) => /^[A-Z]{3}$/.test(c)),
-      ),
-    ).join(',');
-
-  const dep = normalizeList(params.departureId);
-  const arr = normalizeList(params.arrivalId);
+  const dep = normalizeIataListClient(params.departureId);
+  const arr = normalizeIataListClient(params.arrivalId);
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
   const travelClass = params.travelClass ?? 1;
   const serpStops = normalizeSerpApiStops(params.stops);
@@ -327,19 +419,19 @@ export async function fetchLiveFlights(params: {
   const cacheKey = `flights:${dep}:${arr}:${params.outboundDate}:${params.returnDate}:${adults}:c${travelClass}:s${serpStops}:d${maxDurationMinutes}`;
 
   if (!params.forceRefresh) {
-    const cached = readClientCache<FlightsApiResponse>(cacheKey, params.storage, nowMs);
-    if (
-      cached &&
-      cached.stops === serpStops &&
-      cached.maxDurationMinutes === maxDurationMinutes
-    ) {
-      const maxAllowed = serpApiStopsToMaxStops(serpStops);
-      const cachedAll = cached.allItineraries ?? [];
-      const sanitizedAll = filterItinerariesByStopCap(cachedAll, maxAllowed, maxDurationMinutes);
-      if (sanitizedAll.length === cachedAll.length) {
-        return { ...cached, cached: true };
-      }
-    }
+    const cached = getCachedLiveFlights({
+      departureId: dep,
+      arrivalId: arr,
+      outboundDate: params.outboundDate,
+      returnDate: params.returnDate,
+      adults,
+      travelClass,
+      stops: serpStops,
+      maxDurationMinutes,
+      storage: params.storage,
+      nowMs,
+    });
+    if (cached) return cached;
   }
 
   const fetchImpl = params.fetchImpl ?? fetch;

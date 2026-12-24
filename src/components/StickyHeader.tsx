@@ -40,8 +40,8 @@ export function StickyHeader({
   const quotaInlineLabel =
     quotaStatus?.status === 'ok'
       ? quotaStatus.quotaReached
-        ? `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · unlocks ${quotaStatus.nextUnlockDate}`
-        : `SerpApi: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
+        ? `Live searches: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · unlocks ${quotaStatus.nextUnlockDate}`
+        : `Live searches: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
       : null;
 
   return (
@@ -123,6 +123,12 @@ export function StickyHeader({
                     </div>
                     <div className="masthead-mode-sub">
                       <span>{formatHours(col.totalTravelHours)}</span>
+                      {col.mode === 'drive' && state.drive.includeEnRouteStop ? (
+                        <span className="masthead-mode-carrier">
+                          {' '}
+                          · +2 overnight stops (driving/rest hrs only)
+                        </span>
+                      ) : null}
                       {col.mode !== 'drive' ? (
                         <span className="masthead-mode-carrier"> · {col.carrierSummaryLabel}</span>
                       ) : null}

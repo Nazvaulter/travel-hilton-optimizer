@@ -171,11 +171,25 @@ export function Tab4DecisionSummary({
             <strong>Out-of-Pocket &amp; Net Effective Totals:</strong> Drive is{' '}
             <strong>{formatUsd(driveCol.postCreditCashOutOfPocketUsd)}</strong> post-credit cash (
             {formatUsd(driveCol.netEffectiveCostUsd)} net); Fly Budget is{' '}
-            <strong>{formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}</strong> post-credit cash (
-            {formatUsd(budgetCol.netEffectiveCostUsd)} net); Fly Standard is{' '}
-            <strong>{formatUsd(standardCol.postCreditCashOutOfPocketUsd)}</strong> post-credit cash
-            ({formatUsd(standardCol.netEffectiveCostUsd)} net). All net figures reflect post-credit
-            cash minus points earned value at {formatCpp(state.assumptions.pointValuationUsd)}.
+            {budgetCol.noMatchingFlightsLabel ? (
+              <strong>{budgetCol.noMatchingFlightsLabel}</strong>
+            ) : (
+              <>
+                <strong>{formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}</strong> post-credit
+                cash ({formatUsd(budgetCol.netEffectiveCostUsd)} net)
+              </>
+            )}
+            ; Fly Standard is{' '}
+            {standardCol.noMatchingFlightsLabel ? (
+              <strong>{standardCol.noMatchingFlightsLabel}</strong>
+            ) : (
+              <>
+                <strong>{formatUsd(standardCol.postCreditCashOutOfPocketUsd)}</strong> post-credit
+                cash ({formatUsd(standardCol.netEffectiveCostUsd)} net)
+              </>
+            )}
+            . All net figures reflect post-credit cash minus points earned value at{' '}
+            {formatCpp(state.assumptions.pointValuationUsd)}.
           </li>
           <li>
             <strong>Hilton Honors &amp; Card Perks:</strong> Staying at{' '}
@@ -192,22 +206,41 @@ export function Tab4DecisionSummary({
           </li>
           <li>
             <strong>Time &amp; Fare Thresholds:</strong> Drive requires{' '}
-            {formatHours(driveCol.totalTravelHours)}; Fly Budget takes{' '}
-            {formatHours(budgetCol.totalTravelHours)} (
-            {formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)}) and Fly Standard takes{' '}
-            {formatHours(standardCol.totalTravelHours)} (
-            {formatCostPerHourSaved(standardCol.costPerHourSavedVsDrive)}). Base fares equalizing
-            net cost with Drive:{' '}
+            {formatHours(driveCol.totalTravelHours)}
+            {state.drive.includeEnRouteStop ? ' (+ 2 overnight stops, driving/rest hrs only)' : ''};{' '}
+            Fly Budget{' '}
+            {budgetCol.noMatchingFlightsLabel ? (
+              <>has {budgetCol.noMatchingFlightsLabel.toLowerCase()}</>
+            ) : (
+              <>
+                takes {formatHours(budgetCol.totalTravelHours)} (
+                {formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)})
+              </>
+            )}{' '}
+            and Fly Standard{' '}
+            {standardCol.noMatchingFlightsLabel ? (
+              <>has {standardCol.noMatchingFlightsLabel.toLowerCase()}</>
+            ) : (
+              <>
+                takes {formatHours(standardCol.totalTravelHours)} (
+                {formatCostPerHourSaved(standardCol.costPerHourSavedVsDrive)})
+              </>
+            )}
+            . Base fares equalizing net cost with Drive:{' '}
             <strong>
-              {breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
-                ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
-                : 'N/A (fees exceed drive net)'}
+              {budgetCol.noMatchingFlightsLabel
+                ? 'N/A (no matching flights)'
+                : breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
+                  ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
+                  : 'N/A (fees exceed drive net)'}
             </strong>{' '}
             (Fly Budget) and{' '}
             <strong>
-              {breakEven.flyStandardMaxRoundTripFarePerPerson !== null
-                ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
-                : 'N/A (ground exceeds drive net)'}
+              {standardCol.noMatchingFlightsLabel
+                ? 'N/A (no matching flights)'
+                : breakEven.flyStandardMaxRoundTripFarePerPerson !== null
+                  ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
+                  : 'N/A (ground exceeds drive net)'}
             </strong>{' '}
             (Fly Standard).
           </li>
@@ -247,6 +280,9 @@ export function Tab4DecisionSummary({
                     <strong>{row.label}</strong>
                     <span className="time-tradeoff-hours">
                       {row.roundTripLabel} RT ({row.eachWayLabel}) · {row.stayShareLabel}
+                      {row.mode === 'drive' && state.drive.includeEnRouteStop
+                        ? ' · + 2 overnight stops (driving/rest hrs only)'
+                        : ''}
                     </span>
                   </div>
                   <div
@@ -426,7 +462,12 @@ export function Tab4DecisionSummary({
               </tr>
               <tr>
                 <td>Door-to-Door Travel Time</td>
-                <td className="num">{formatHours(driveCol.totalTravelHours)}</td>
+                <td className="num">
+                  {formatHours(driveCol.totalTravelHours)}
+                  {state.drive.includeEnRouteStop ? (
+                    <div className="field-hint">+ 2 overnight stops (driving/rest hrs only)</div>
+                  ) : null}
+                </td>
                 <td className="num">
                   {budgetCol.noMatchingFlightsLabel ? '—' : formatHours(budgetCol.totalTravelHours)}
                 </td>

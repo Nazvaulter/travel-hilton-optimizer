@@ -77,6 +77,18 @@ function formatTypicalRangeLabel(range?: [number, number] | null): string | null
   return `Typical range: ${formatUsd(low, 0)}–${formatUsd(high, 0)}`;
 }
 
+function formatShortTimestamp(iso?: string | null): string | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 export function Tab2CostEngine({
   state,
   results,
@@ -170,6 +182,11 @@ export function Tab2CostEngine({
 
   const aaaGasUrl = buildAaaGasPricesUrl();
   const airportPairLabel = originIata && destIata ? `${originIata} → ${destIata}` : 'Route';
+  const flightsDatesMismatch = Boolean(
+    flightsData?.status === 'ok' &&
+      (flightsData.outboundDate !== trip.startDate || flightsData.returnDate !== trip.endDate),
+  );
+  const flightsFetchedLabel = formatShortTimestamp(flightsData?.fetchedAt);
 
   const maxGrossBar = Math.max(
     1,
@@ -302,11 +319,29 @@ export function Tab2CostEngine({
       const typicalRangeText = formatTypicalRangeLabel(
         flightsData.priceInsights?.typicalPriceRangeTotalUsd,
       );
+      const provenanceHeading = flightsDatesMismatch
+        ? `STALE · PRIOR DATES (${flightsData.outboundDate} to ${flightsData.returnDate})`
+        : `${flightsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (${airportPairLabel})${
+            flightsFetchedLabel ? ` · ${flightsFetchedLabel}` : ''
+          }`;
       return (
         <div className="itinerary-picker" style={{ marginBottom: '1rem' }}>
+          {flightsDatesMismatch ? (
+            <div className="editorial-note champagne" style={{ marginBottom: '0.55rem' }}>
+              <strong>
+                STALE · PRIOR DATES ({flightsData.outboundDate} to {flightsData.returnDate})
+              </strong>
+              <div className="field-hint" style={{ marginTop: '0.2rem' }}>
+                Your active trip dates are {trip.startDate} to {trip.endDate}. Click Refresh Live
+                Data or open Google Flights to update these fares.
+              </div>
+            </div>
+          ) : null}
           <div className="itinerary-picker-head">
-            <span className="provenance-tag">LIVE · GOOGLE FLIGHTS ({airportPairLabel})</span>
-            {priceBadge || typicalRangeText ? (
+            <span className={`provenance-tag ${flightsDatesMismatch ? 'text-danger' : ''}`}>
+              {provenanceHeading}
+            </span>
+            {!flightsDatesMismatch && (priceBadge || typicalRangeText) ? (
               <span className="provenance-tag tabular-nums" style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                 {priceBadge ? <span className={priceBadge.className}>{priceBadge.label}</span> : null}
                 {typicalRangeText ? <span>{typicalRangeText}</span> : null}
@@ -395,7 +430,7 @@ export function Tab2CostEngine({
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Open Google Flights -&gt;
+                Open Google Flights →
               </a>
             </div>
           </div>
@@ -432,7 +467,7 @@ export function Tab2CostEngine({
               target="_blank"
               rel="noopener noreferrer"
             >
-              Open Google Flights ({airportPairLabel}) -&gt;
+              Open Google Flights ({airportPairLabel}) →
             </a>
           </div>
           <div className="field-hint" style={{ marginTop: '0.25rem' }}>
@@ -455,11 +490,12 @@ export function Tab2CostEngine({
             rel="noopener noreferrer"
           >
             Open Google Flights ({airportPairLabel}, {trip.travelers}{' '}
-            {trip.travelers === 1 ? 'Adult' : 'Adults'}) -&gt;
+            {trip.travelers === 1 ? 'Adult' : 'Adults'}) →
           </a>
         </div>
         <div className="field-hint" style={{ marginTop: '0.25rem' }}>
-          Set `SERPAPI_KEY` on the server to pull live fares automatically, or paste your quote below.
+          Live flight search is not configured on this server; paste your quote below or open Google
+          Flights.
         </div>
       </div>
     );
@@ -540,7 +576,29 @@ export function Tab2CostEngine({
           </div>
         </div>
 
-        {flightsData?.status === 'ok' && flightsData.priceInsights ? (
+        {flightsDatesMismatch ? (
+          <div
+            id="compare-stale-flights-banner"
+            className="editorial-note champagne tabular-nums"
+            style={{ marginBottom: '0.65rem' }}
+          >
+            <strong>
+              STALE · PRIOR DATES ({flightsData!.outboundDate} to {flightsData!.returnDate})
+            </strong>{' '}
+            — Showing prior-date flight quotes while your trip is set to {trip.startDate} to{' '}
+            {trip.endDate}. Refresh live data or open{' '}
+            <a
+              className="external-rate-link"
+              href={googleFlightsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google Flights →
+            </a>
+          </div>
+        ) : null}
+
+        {flightsData?.status === 'ok' && !flightsDatesMismatch && flightsData.priceInsights ? (
           (() => {
             const badge = getPriceBadgeInfo(flightsData.priceInsights.priceLevel);
             const typicalRangeText = formatTypicalRangeLabel(
@@ -571,7 +629,7 @@ export function Tab2CostEngine({
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Track on Google Flights -&gt;
+                    Track on Google Flights →
                   </a>
                 </div>
               </div>
@@ -606,7 +664,13 @@ export function Tab2CostEngine({
                   <div className="matrix-primary-text">
                     {col.noMatchingFlightsLabel ?? col.carrierSummaryLabel}
                   </div>
-                  <div className="matrix-sub-tag">{col.fareProvenanceLabel}</div>
+                  <div className="matrix-sub-tag">
+                    {col.mode !== 'drive' &&
+                    flightsDatesMismatch &&
+                    col.fareProvenanceLabel === 'LIVE · GOOGLE FLIGHTS'
+                      ? `STALE · PRIOR DATES (${flightsData!.outboundDate})`
+                      : col.fareProvenanceLabel}
+                  </div>
                   {col.mode === 'fly_budget' && !col.noMatchingFlightsLabel && col.budgetSlotNotice ? (
                     <div id="budget-slot-notice" className="matrix-sub-note">
                       {col.budgetSlotNotice}
@@ -678,6 +742,11 @@ export function Tab2CostEngine({
                   <td key={col.mode} className="matrix-num">
                     <div>{formatHours(col.totalTravelHours)}</div>
                     <div className="matrix-sub-note">{formatEachWayHours(col.totalTravelHours)}</div>
+                    {col.mode === 'drive' && drive.includeEnRouteStop ? (
+                      <div className="matrix-sub-note">
+                        + 2 overnight stops (driving/rest hrs only)
+                      </div>
+                    ) : null}
                     {compactTradeoff ? (
                       <div
                         className={`matrix-sub-note ${
@@ -1009,7 +1078,7 @@ export function Tab2CostEngine({
                     </div>
                     <div className="ledger-row">
                       <label className="ledger-row-label" htmlFor="input-drive-enroute-meals">
-                        <span>Meals per Overnight Stop (×2 RT)</span>
+                        <span>Meal Estimate (party / stop, ×2 RT)</span>
                         <span className="ledger-row-sub">
                           {formatUsd(drive.enRouteMealsUsd * 2)} round-trip · 6x Dining
                         </span>
@@ -1088,7 +1157,7 @@ export function Tab2CostEngine({
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    View Route &amp; Tolls on Google Maps -&gt;
+                    View Route &amp; Tolls on Google Maps →
                   </a>
                   <a
                     id="link-aaa-gas"
@@ -1097,7 +1166,7 @@ export function Tab2CostEngine({
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    Check State Gas Averages (AAA) -&gt;
+                    Check State Gas Averages (AAA) →
                   </a>
                 </div>
               </>

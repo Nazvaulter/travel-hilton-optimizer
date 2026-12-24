@@ -9,20 +9,26 @@ import { Tab4DecisionSummary } from './components/Tab4DecisionSummary';
 import { findNearestAirports, resolveLocalPlaceFallback } from './data/usAirports';
 import { calculateOptimizerResults } from './engine/calculator';
 import {
+  clearFlexibleScanCache,
+} from './services/flexibleFlightsService';
+import {
   clearLiveBrowserCache,
   fetchLiveFlights,
   fetchLiveGas,
   fetchLiveHotels,
   fetchLiveQuotaStatus,
   fetchLiveRoute,
+  getCachedLiveFlights,
   refreshLiveTripData,
 } from './services/liveDataClient';
 import { useOptimizerState } from './state/useOptimizerState';
 import type {
+  FlexibleFlightScanResult,
   FlightsApiResponse,
   HotelsApiResponse,
   LiveFlightItinerary,
   MaxStopsOption,
+  OptimizerState,
   SerpApiStopsParam,
   SerpQuotaExceededPayload,
   SerpQuotaStatusResponse,
@@ -58,6 +64,11 @@ export function App() {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
   const [quotaStatus, setQuotaStatus] = useState<SerpQuotaStatusResponse | null>(null);
   const [quotaNotice, setQuotaNotice] = useState<SerpQuotaExceededPayload | null>(null);
+  const [flexibleScanResult, setFlexibleScanResult] = useState<FlexibleFlightScanResult | null>(
+    null,
+  );
+  const skipNextFlightsSyncRef = useRef<string | null>(null);
+  const skipNextPairSyncRef = useRef<string | null>(null);
 
   const syncQuotaReadout = useCallback(async (forceRefresh = false) => {
     const q = await fetchLiveQuotaStatus({ forceRefresh });
@@ -226,8 +237,41 @@ export function App() {
     const arr = state.trip.destAirportIata;
     if (!dep || !arr || !state.trip.startDate || !state.trip.endDate) return;
 
+    const currentPairKey = `${dep}->${arr}|${state.trip.startDate}|${state.trip.endDate}|${state.trip.travelers}`;
+
+    // Snapshot Load (already rehydrated from cache in handler) or Flexible Dates handoff: 0 API calls
+    if (
+      skipNextFlightsSyncRef.current === '__SNAPSHOT__' ||
+      skipNextFlightsSyncRef.current === currentPairKey
+    ) {
+      skipNextFlightsSyncRef.current = null;
+      return;
+    }
+
     let active = true;
     const syncFlights = async () => {
+      // In Nonstop mode, reuse any already-cached stops=1 response before firing a stops=2 call
+      if (maxStops === 0) {
+        const cachedNonstop = getCachedLiveFlights({
+          departureId: dep,
+          arrivalId: arr,
+          outboundDate: state.trip.startDate,
+          returnDate: state.trip.endDate,
+          adults: state.trip.travelers,
+          stops: 1,
+          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+        });
+        if (cachedNonstop) {
+          if (!active) return;
+          setNonstopByKey((prev) => ({ ...prev, [currentPairKey]: cachedNonstop }));
+          setNonstopSearchedKeys((prev) =>
+            prev.includes(currentPairKey) ? prev : [...prev, currentPairKey],
+          );
+          setFlightsData(cachedNonstop);
+          return;
+        }
+      }
+
       setFlightsLoading(true);
       try {
         const resp = await fetchLiveFlights({
@@ -245,8 +289,10 @@ export function App() {
           setFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
         } else {
           setFlightsData(resp);
+          if (resp.status === 'ok') {
+            setLastRefreshedAt(resp.fetchedAt);
+          }
         }
-        setLastRefreshedAt(resp.fetchedAt);
         void syncQuotaReadout(false);
       } finally {
         if (active) setFlightsLoading(false);
@@ -262,6 +308,7 @@ export function App() {
     state.trip.startDate,
     state.trip.endDate,
     state.trip.travelers,
+    maxStops,
     autoSerpStops,
     recordQuotaExceeded,
     syncQuotaReadout,
@@ -290,8 +337,10 @@ export function App() {
       } else {
         setNonstopByKey((prev) => ({ ...prev, [key]: resp }));
         setNonstopSearchedKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+        if (resp.status === 'ok') {
+          setLastRefreshedAt(resp.fetchedAt);
+        }
       }
-      setLastRefreshedAt(resp.fetchedAt);
       void syncQuotaReadout(false);
     } finally {
       setNonstopSearching(false);
@@ -427,6 +476,15 @@ export function App() {
       return;
     }
 
+    const dateKey = `${state.trip.startDate}|${state.trip.endDate}`;
+    if (
+      skipNextPairSyncRef.current === '__SNAPSHOT__' ||
+      skipNextPairSyncRef.current === dateKey
+    ) {
+      skipNextPairSyncRef.current = null;
+      return;
+    }
+
     let active = true;
     const syncMultiAirportPairs = async () => {
       setPairFlightsLoading(true);
@@ -518,6 +576,7 @@ export function App() {
         } else if (resp.status === 'ok') {
           setCheckedEmptyPairs((prev) => (prev.includes(emptyKey) ? prev : [...prev, emptyKey]));
         }
+        void syncQuotaReadout(false);
       } finally {
         setCheckingPairKeys((prev) => prev.filter((k) => k !== pairKey));
       }
@@ -686,10 +745,113 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recordQuotaExceeded, syncQuotaReadout]);
 
+  const handleApplyFlexibleDates = useCallback(
+    (params: {
+      startDate: string;
+      endDate: string;
+      nights: number;
+      originIata: string;
+      destIata: string;
+      bestItinerary: LiveFlightItinerary | null;
+      cachedFlightsResponse: FlightsApiResponse | null;
+    }) => {
+      const current = stateRef.current;
+      const targetDep = params.originIata || current.trip.originAirportIata || '';
+      const targetArr = params.destIata || current.trip.destAirportIata || '';
+      const targetPairKey =
+        targetDep && targetArr
+          ? `${targetDep}->${targetArr}|${params.startDate}|${params.endDate}|${current.trip.travelers}`
+          : '';
+
+      if (targetPairKey) {
+        skipNextFlightsSyncRef.current = targetPairKey;
+      }
+      skipNextPairSyncRef.current = `${params.startDate}|${params.endDate}`;
+
+      if (params.cachedFlightsResponse?.status === 'ok') {
+        if (params.cachedFlightsResponse.stops === 1 && targetPairKey) {
+          setNonstopByKey((prev) => ({
+            ...prev,
+            [targetPairKey]: params.cachedFlightsResponse!,
+          }));
+          setNonstopSearchedKeys((prev) =>
+            prev.includes(targetPairKey) ? prev : [...prev, targetPairKey],
+          );
+        }
+        setFlightsData(params.cachedFlightsResponse);
+        setLastRefreshedAt(params.cachedFlightsResponse.fetchedAt);
+      } else if (params.bestItinerary) {
+        const bucket =
+          params.bestItinerary.isUlcc || params.bestItinerary.isBasicEconomy
+            ? 'budget'
+            : 'standard';
+        applyLiveFlightItinerary(bucket, params.bestItinerary);
+      }
+
+      updateTrip({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        nights: params.nights,
+        originAirportIata: targetDep || undefined,
+        destAirportIata: targetArr || undefined,
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const handleLoadSnapshotCacheOnly = useCallback(
+    (snapshotState: OptimizerState) => {
+      skipNextFlightsSyncRef.current = '__SNAPSHOT__';
+      skipNextPairSyncRef.current = '__SNAPSHOT__';
+      loadSnapshotState(snapshotState);
+
+      // Rehydrate any already-cached flights for this snapshot from localStorage (strictly 0 API calls)
+      const dep = snapshotState.trip.originAirportIata;
+      const arr = snapshotState.trip.destAirportIata;
+      const snapMaxStops = normalizeMaxStops(snapshotState.trip.maxStops);
+      const snapSerpStops: SerpApiStopsParam = snapMaxStops === 2 ? 3 : 2;
+      if (dep && arr && snapshotState.trip.startDate && snapshotState.trip.endDate) {
+        const pairKey = `${dep}->${arr}|${snapshotState.trip.startDate}|${snapshotState.trip.endDate}|${snapshotState.trip.travelers}`;
+        const cached =
+          (snapMaxStops === 0
+            ? getCachedLiveFlights({
+                departureId: dep,
+                arrivalId: arr,
+                outboundDate: snapshotState.trip.startDate,
+                returnDate: snapshotState.trip.endDate,
+                adults: snapshotState.trip.travelers,
+                stops: 1,
+                maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+              })
+            : null) ??
+          getCachedLiveFlights({
+            departureId: dep,
+            arrivalId: arr,
+            outboundDate: snapshotState.trip.startDate,
+            returnDate: snapshotState.trip.endDate,
+            adults: snapshotState.trip.travelers,
+            stops: snapSerpStops,
+            maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+          });
+        if (cached) {
+          if (cached.stops === 1) {
+            setNonstopByKey((prev) => ({ ...prev, [pairKey]: cached }));
+          }
+          setFlightsData(cached);
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   const handleRefreshAllLive = useCallback(
     async (force = true) => {
       if (force) {
         clearLiveBrowserCache();
+        clearFlexibleScanCache();
+        setFlexibleScanResult(null);
         setNonstopByKey({});
         setNonstopSearchedKeys([]);
         setCheckedPairItineraries([]);
@@ -777,6 +939,15 @@ export function App() {
         {activeTab === 'setup' ? (
           <Tab1TripSetup
             state={state}
+            baselineFlightsData={effectiveFlightsSelection.effectiveFlightsData}
+            flexibleScanResult={flexibleScanResult}
+            onFlexibleScanChange={setFlexibleScanResult}
+            onApplyFlexibleDates={handleApplyFlexibleDates}
+            quotaStatus={quotaStatus}
+            quotaNotice={quotaNotice}
+            hasCachedHotels={Boolean(hotelsData && hotelsData.status === 'ok')}
+            onQuotaExceeded={recordQuotaExceeded}
+            onSyncQuota={syncQuotaReadout}
             pairRankItineraries={combinedPairItineraries}
             pairRankLoading={pairFlightsLoading}
             pairRankConfigured={pairFlightsData?.configured ?? flightsData?.configured ?? false}
@@ -793,7 +964,8 @@ export function App() {
             onUpdateDrive={updateDrive}
             onUpdateFlyBudget={updateFlyBudget}
             onUpdateFlyStandard={updateFlyStandard}
-            onLoadSnapshot={loadSnapshotState}
+            onUpdateHilton={updateHilton}
+            onLoadSnapshot={handleLoadSnapshotCacheOnly}
             onResetDefaults={resetToDefaults}
             onRefreshLive={handleRefreshAllLive}
           />

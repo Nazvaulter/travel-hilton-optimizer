@@ -103,6 +103,31 @@ describe('Saved Trip Snapshots & Decoupled Refresh Live Data', () => {
 
     const afterDelete = deleteTripSnapshot(capped[0].id, storage);
     expect(afterDelete).toHaveLength(MAX_SAVED_SNAPSHOTS - 1);
+
+    // Past-date snapshot rolled forward to future dates must downgrade live_serpapi sources to manual
+    const pastLiveState = createDefaultOptimizerState();
+    pastLiveState.trip.startDate = '2020-05-01';
+    pastLiveState.trip.endDate = '2020-05-05';
+    pastLiveState.flyBudget.fareSource = 'live_serpapi';
+    pastLiveState.flyBudget.roundTripFarePerPerson = 149;
+    pastLiveState.flyBudget.stopsLabel = '1 stop';
+    pastLiveState.flyStandard.fareSource = 'live_serpapi';
+    pastLiveState.flyStandard.roundTripFarePerPerson = 299;
+    pastLiveState.flyStandard.stopsLabel = 'Nonstop';
+    pastLiveState.hilton.rateSource = 'live_serpapi';
+    pastLiveState.hilton.nightlyCashRate = 185;
+
+    const rolled = sanitizeSnapshotStateForLoad({
+      id: 'snap_past_live',
+      name: 'Old Live Snapshot',
+      savedAt: '2020-04-01T00:00:00.000Z',
+      summary: 'Old',
+      state: pastLiveState,
+    });
+    expect(rolled.trip.startDate > '2020-05-01').toBe(true);
+    expect(rolled.flyBudget.fareSource).toBe('manual');
+    expect(rolled.flyStandard.fareSource).toBe('manual');
+    expect(rolled.hilton.rateSource).toBe('manual');
   });
 
   it('Refresh Live Data refreshes route, gas, and flights while strictly skipping /api/hotels', async () => {

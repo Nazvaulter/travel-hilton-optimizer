@@ -112,5 +112,32 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
     expect(driveRow.plainEnglishTradeoff).toBe(
       'Costs $151 more and ~21 hrs longer than Fly Standard (~2.5 extra 8-hr days on the road)',
     );
+
+    // Near-tie costDelta ($0.30) + faster must say "Same cost · faster" (never "Cheaper & faster")
+    const tiedFasterBudget = makeMode('fly_budget', 'Fly Budget', 885.3, 8.7);
+    expect(formatCompactTradeoffLabel(tiedFasterBudget, standard, drive)).toBe('Same cost · faster');
+
+    // When driving is faster than a long layover flight, never label a flight as "days on the road"
+    const shortDrive = makeMode('drive', 'Drive', 600, 3);
+    const slowCheapFly = makeMode('fly_budget', 'Fly Budget', 500, 12);
+    const slowFlyStd = makeMode('fly_standard', 'Fly Standard', 550, 21);
+    const flyLowest = findLowestNetColumn([shortDrive, slowCheapFly, slowFlyStd]);
+    expect(flyLowest.mode).toBe('fly_budget');
+    expect(buildTimeTradeoffRow(shortDrive, flyLowest, shortDrive, 4).plainEnglishTradeoff).not.toContain(
+      'on the road',
+    );
+    expect(buildTimeTradeoffRow(slowFlyStd, flyLowest, shortDrive, 4).plainEnglishTradeoff).not.toContain(
+      'on the road',
+    );
+
+    // Singular "1 fewer 8-hr day" / "1 extra 8-hr day" when rounded step is 1
+    const drive12h = makeMode('drive', 'Drive', 800, 12);
+    const fly4h = makeMode('fly_standard', 'Fly Standard', 700, 4);
+    expect(buildTimeTradeoffRow(fly4h, fly4h, drive12h, 4).plainEnglishTradeoff).toContain(
+      '~1 fewer 8-hr day on the road',
+    );
+    expect(buildTimeTradeoffRow(drive12h, fly4h, drive12h, 4).plainEnglishTradeoff).toContain(
+      '~1 extra 8-hr day on the road',
+    );
   });
 });
