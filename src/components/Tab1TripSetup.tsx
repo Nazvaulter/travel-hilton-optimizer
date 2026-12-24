@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { HILTON_2026_POLICY_FLAGS } from '../constants/hilton2026';
-import { findNearestAirports, resolveLocalPlaceFallback } from '../data/usAirports';
+import { findNearestAirports } from '../data/usAirports';
 import { buildAaaGasPricesUrl, buildGoogleFlightsUrl } from '../services/deepLinks';
 import {
   estimateAirportGroundTransferHoursRT,
@@ -28,7 +28,11 @@ import type {
   TravelerCardWallet,
   TripBasics,
 } from '../types/optimizer';
-import { rankAirportPairs, type RankedAirportPair } from '../utils/airportPairRanker';
+import {
+  correlateCityToNearbyAirports,
+  rankAirportPairs,
+  type RankedAirportPair,
+} from '../utils/airportPairRanker';
 import {
   formatNoMatchingFlightsLabel,
   normalizeMaxStops,
@@ -42,8 +46,11 @@ import {
   type SavedTripSnapshot,
 } from '../utils/tripSnapshots';
 import { formatCpp, formatUsd } from '../utils/formatters';
-import { FlexibleDatesPanel } from './FlexibleDatesPanel';
 import { NumericInput } from './NumericInput';
+
+const FlexibleDatesPanel = lazy(() =>
+  import('./FlexibleDatesPanel').then((m) => ({ default: m.FlexibleDatesPanel })),
+);
 
 interface Tab1TripSetupProps {
   state: OptimizerState;
@@ -73,6 +80,8 @@ interface Tab1TripSetupProps {
   nonstopSearching: boolean;
   onSearchNonstopOnly: () => Promise<void>;
   onCheckAirportPair: (originIata: string, destIata: string) => Promise<void>;
+  onCheckAllAirportPairs: () => Promise<void>;
+  onDestinationConfirmed: (coords: { lat: number; lng: number; city: string }) => void;
   onApplyFlightItinerary: (
     bucket: 'budget' | 'standard',
     itinerary: LiveFlightItinerary,
@@ -87,7 +96,6 @@ interface Tab1TripSetupProps {
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onLoadSnapshot: (snapshotState: OptimizerState) => void;
   onResetDefaults: () => void;
-  onRefreshLive: (force?: boolean) => Promise<void>;
 }
 
 const CPP_QUICK_VALUES = [
@@ -117,6 +125,8 @@ export function Tab1TripSetup({
   nonstopSearching,
   onSearchNonstopOnly,
   onCheckAirportPair,
+  onCheckAllAirportPairs,
+  onDestinationConfirmed,
   onApplyFlightItinerary,
   onUpdateTrip,
   onUpdateWallet,
@@ -127,7 +137,6 @@ export function Tab1TripSetup({
   onUpdateHilton,
   onLoadSnapshot,
   onResetDefaults,
-  onRefreshLive,
 }: Tab1TripSetupProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showAllPairs, setShowAllPairs] = useState(false);
@@ -157,61 +166,38 @@ export function Tab1TripSetup({
   const estPumpGasCost =
     (trip.roundTripMiles / Math.max(1, assumptions.vehicleMpg)) * assumptions.gasPricePerGallon;
 
-  const originResolved = useMemo(() => {
-    if (
-      typeof trip.originLat === 'number' &&
-      typeof trip.originLng === 'number' &&
-      Number.isFinite(trip.originLat) &&
-      Number.isFinite(trip.originLng)
-    ) {
-      return {
+  const originCorrelation = useMemo(
+    () =>
+      correlateCityToNearbyAirports({
+        query: trip.origin,
         lat: trip.originLat,
         lng: trip.originLng,
-        stateCode: trip.originState ?? extractUsStateCode(trip.origin),
-      };
-    }
-    const local = resolveLocalPlaceFallback(trip.origin);
-    return local ? { lat: local.lat, lng: local.lng, stateCode: local.stateCode } : null;
-  }, [trip.originLat, trip.originLng, trip.originState, trip.origin]);
+        stateCode: trip.originState,
+        preferredIata: trip.originAirportIata,
+        limit: 3,
+      }),
+    [trip.origin, trip.originLat, trip.originLng, trip.originState, trip.originAirportIata],
+  );
 
-  const destResolved = useMemo(() => {
-    if (
-      typeof trip.destLat === 'number' &&
-      typeof trip.destLng === 'number' &&
-      Number.isFinite(trip.destLat) &&
-      Number.isFinite(trip.destLng)
-    ) {
-      return {
+  const destCorrelation = useMemo(
+    () =>
+      correlateCityToNearbyAirports({
+        query: trip.destination,
         lat: trip.destLat,
         lng: trip.destLng,
-        stateCode: trip.destState ?? extractUsStateCode(trip.destination),
-      };
-    }
-    const local = resolveLocalPlaceFallback(trip.destination);
-    return local ? { lat: local.lat, lng: local.lng, stateCode: local.stateCode } : null;
-  }, [trip.destLat, trip.destLng, trip.destState, trip.destination]);
-
-  const originNearestAirports = useMemo(
-    () => (originResolved ? findNearestAirports(originResolved.lat, originResolved.lng, 4) : []),
-    [originResolved],
+        stateCode: trip.destState,
+        preferredIata: trip.destAirportIata,
+        limit: 3,
+      }),
+    [trip.destination, trip.destLat, trip.destLng, trip.destState, trip.destAirportIata],
   );
 
-  const destNearestAirports = useMemo(
-    () => (destResolved ? findNearestAirports(destResolved.lat, destResolved.lng, 4) : []),
-    [destResolved],
-  );
-
-  const activeOriginIata =
-    trip.originAirportIata &&
-    originNearestAirports.some((item) => item.airport.iata === trip.originAirportIata)
-      ? trip.originAirportIata
-      : (originNearestAirports[0]?.airport.iata ?? '');
-
-  const activeDestIata =
-    trip.destAirportIata &&
-    destNearestAirports.some((item) => item.airport.iata === trip.destAirportIata)
-      ? trip.destAirportIata
-      : (destNearestAirports[0]?.airport.iata ?? '');
+  const originResolved = originCorrelation.resolvedCoords;
+  const destResolved = destCorrelation.resolvedCoords;
+  const originNearestAirports = originCorrelation.nearestAirports;
+  const destNearestAirports = destCorrelation.nearestAirports;
+  const activeOriginIata = originCorrelation.selectedIata;
+  const activeDestIata = destCorrelation.selectedIata;
 
   const pairRankResult = useMemo(
     () =>
@@ -335,8 +321,25 @@ export function Tab1TripSetup({
         return;
       }
 
-      const nextOrigIata = result.originAirportIata ?? trip.originAirportIata ?? '';
-      const nextDestIata = result.destAirportIata ?? trip.destAirportIata ?? '';
+      const correlatedOrig = correlateCityToNearbyAirports({
+        query: originQuery,
+        lat: result.origin.lat,
+        lng: result.origin.lng,
+        stateCode: result.origin.stateCode,
+        preferredIata: trip.originAirportIata,
+        limit: 3,
+      });
+      const correlatedDest = correlateCityToNearbyAirports({
+        query: destQuery,
+        lat: result.destination.lat,
+        lng: result.destination.lng,
+        stateCode: result.destination.stateCode,
+        preferredIata: trip.destAirportIata,
+        limit: 3,
+      });
+
+      const nextOrigIata = correlatedOrig.selectedIata || result.originAirportIata || '';
+      const nextDestIata = correlatedDest.selectedIata || result.destAirportIata || '';
 
       onUpdateTrip({
         tripName: `${result.origin.city || originQuery.split(',')[0]} to ${result.destination.city || destQuery.split(',')[0]}`,
@@ -368,6 +371,12 @@ export function Tab1TripSetup({
       );
       onUpdateFlyBudget({ groundTransferHoursRT: transferHours });
       onUpdateFlyStandard({ groundTransferHoursRT: transferHours });
+
+      onDestinationConfirmed({
+        lat: result.destination.lat,
+        lng: result.destination.lng,
+        city: result.destination.formattedName || destQuery,
+      });
 
       if (assumptions.gasPriceSource !== 'manual') {
         await refreshGasForRoute({
@@ -458,7 +467,11 @@ export function Tab1TripSetup({
             setShowAdvanced(false);
             setStatusNote(null);
             lastRoutedPairRef.current = '';
-            void onRefreshLive(false);
+            onDestinationConfirmed({
+              lat: 40.6023,
+              lng: -75.4714,
+              city: 'Allentown, PA',
+            });
           }}
         >
           Reset
@@ -496,14 +509,26 @@ export function Tab1TripSetup({
               className="input-control"
               placeholder="City, ST or ZIP"
               value={trip.origin}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextOrigin = e.target.value;
+                const localCorr = correlateCityToNearbyAirports({
+                  query: nextOrigin,
+                  preferredIata: trip.originAirportIata,
+                  limit: 3,
+                });
                 onUpdateTrip({
-                  origin: e.target.value,
+                  origin: nextOrigin,
                   originLat: undefined,
                   originLng: undefined,
                   originState: undefined,
-                })
-              }
+                  ...(localCorr.selectedIata ? { originAirportIata: localCorr.selectedIata } : {}),
+                });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  void runRouteCalculation();
+                }
+              }}
               onBlur={scheduleDebouncedRouteOnBlur}
             />
             <div className="airport-select-wrap">
@@ -553,14 +578,26 @@ export function Tab1TripSetup({
               className="input-control"
               placeholder="City, ST or ZIP"
               value={trip.destination}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextDest = e.target.value;
+                const localCorr = correlateCityToNearbyAirports({
+                  query: nextDest,
+                  preferredIata: trip.destAirportIata,
+                  limit: 3,
+                });
                 onUpdateTrip({
-                  destination: e.target.value,
+                  destination: nextDest,
                   destLat: undefined,
                   destLng: undefined,
                   destState: undefined,
-                })
-              }
+                  ...(localCorr.selectedIata ? { destAirportIata: localCorr.selectedIata } : {}),
+                });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  void runRouteCalculation();
+                }
+              }}
               onBlur={scheduleDebouncedRouteOnBlur}
             />
             <div className="airport-select-wrap">
@@ -649,15 +686,27 @@ export function Tab1TripSetup({
                     Est. total = RT fare + wallet bags/seats + extra airport drive
                   </span>
                 </div>
-                <span className="provenance-tag tabular-nums">
-                  {pairRankLoading
-                    ? 'Checking 3x3 pairs...'
-                    : pairRankResult.pricedPairCount > 0
-                      ? `${pairRankResult.pricedPairCount}/${pairRankResult.allRows.length} priced`
-                      : pairRankConfigured
-                        ? noMatchStopLabel
-                        : 'Manual mode'}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {pairRankResult.pricedPairCount === 0 && !pairRankLoading ? (
+                    <button
+                      id="btn-check-all-pairs"
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void onCheckAllAirportPairs()}
+                    >
+                      Check 3x3 Fares (1 search)
+                    </button>
+                  ) : null}
+                  <span className="provenance-tag tabular-nums">
+                    {pairRankLoading
+                      ? 'Checking 3x3 pairs...'
+                      : pairRankResult.pricedPairCount > 0
+                        ? `${pairRankResult.pricedPairCount}/${pairRankResult.allRows.length} priced`
+                        : pairRankConfigured
+                          ? 'On-demand (0 searches used)'
+                          : 'Manual mode'}
+                  </span>
+                </div>
               </div>
 
               <div className="pair-ranker-list" role="list">
@@ -838,29 +887,39 @@ export function Tab1TripSetup({
             </div>
           </div>
 
-          <FlexibleDatesPanel
-            originIata={activeOriginIata || pairRankResult.topRows[0]?.originIata || ''}
-            destIata={activeDestIata || pairRankResult.topRows[0]?.destIata || ''}
-            startDate={trip.startDate}
-            endDate={trip.endDate}
-            nights={trip.nights}
-            travelers={trip.travelers}
-            maxStops={maxStops}
-            baselineFlightsData={baselineFlightsData}
-            liveScanResult={flexibleScanResult}
-            onScanResultChange={onFlexibleScanChange}
-            quotaStatus={quotaStatus}
-            quotaNotice={quotaNotice}
-            hasCachedHotels={hasCachedHotels}
-            onUseDates={(params) => {
-              onApplyFlexibleDates(params);
-              if (params.originIata && params.destIata) {
-                syncAirportTransferHours(params.originIata, params.destIata);
-              }
-            }}
-            onQuotaExceeded={onQuotaExceeded}
-            onSyncQuota={onSyncQuota}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-dates-wrap">
+                <div className="disclosure-bar flex-dates-bar">
+                  <span className="disclosure-summary">Loading flexible dates...</span>
+                </div>
+              </div>
+            }
+          >
+            <FlexibleDatesPanel
+              originIata={activeOriginIata || pairRankResult.topRows[0]?.originIata || ''}
+              destIata={activeDestIata || pairRankResult.topRows[0]?.destIata || ''}
+              startDate={trip.startDate}
+              endDate={trip.endDate}
+              nights={trip.nights}
+              travelers={trip.travelers}
+              maxStops={maxStops}
+              baselineFlightsData={baselineFlightsData}
+              liveScanResult={flexibleScanResult}
+              onScanResultChange={onFlexibleScanChange}
+              quotaStatus={quotaStatus}
+              quotaNotice={quotaNotice}
+              hasCachedHotels={hasCachedHotels}
+              onUseDates={(params) => {
+                onApplyFlexibleDates(params);
+                if (params.originIata && params.destIata) {
+                  syncAirportTransferHours(params.originIata, params.destIata);
+                }
+              }}
+              onQuotaExceeded={onQuotaExceeded}
+              onSyncQuota={onSyncQuota}
+            />
+          </Suspense>
 
           <div className="field">
             <label className="field-label" htmlFor="input-trip-miles">

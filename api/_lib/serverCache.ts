@@ -1,4 +1,5 @@
 export const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface CacheEntry<T> {
   expiresAt: number;

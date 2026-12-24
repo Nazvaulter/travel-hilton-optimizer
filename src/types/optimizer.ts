@@ -29,7 +29,23 @@ export type GasPriceSource = 'eia_live' | 'regional_estimate' | 'manual';
 
 export type FareSource = 'live_serpapi' | 'manual';
 
-export type RateSource = 'live_serpapi' | 'manual';
+export type RateSource = 'live_serpapi' | 'brand_tier_estimate' | 'manual';
+
+export type HiltonHotelTierId = 'essentials' | 'midscale' | 'upscale' | 'luxury';
+
+export type NearbyHiltonSource = 'google_places' | 'overpass' | 'curated';
+
+export interface HiltonHotelTierProfile {
+  id: HiltonHotelTierId;
+  label: string;
+  shortLabel: string;
+  midpointCashUsd: number;
+  pointsMin: number;
+  pointsMax: number;
+  midpointPoints: number;
+  pointsRangeLabel: string;
+  representativeBrandId: string;
+}
 
 export type PriceInsightLevel = 'low' | 'typical' | 'high';
 
@@ -179,7 +195,16 @@ export type AirfarePaymentCard = 'aa_card' | 'surpass';
 
 export interface HiltonStayInputs {
   brandId: string;
+  selectedPropertyId?: string;
   selectedPropertyName?: string;
+  selectedPropertyAddress?: string;
+  selectedPropertyDistanceMiles?: number | null;
+  selectedPropertyRating?: number | null;
+  selectedPropertyReviewCount?: number | null;
+  selectedPropertyEditorialSummary?: string | null;
+  selectedPropertyWebsiteUri?: string | null;
+  selectedPropertyGoogleMapsUri?: string | null;
+  selectedPropertySource?: NearbyHiltonSource | 'live_serpapi' | 'tier_preset' | null;
   rateSource?: RateSource;
   selectedTier: HiltonTierId;
   hasSurpassCard: boolean;
@@ -364,6 +389,45 @@ export interface LiveHotelProperty {
   overallRating?: number | null;
   reviews?: number | null;
   link?: string;
+}
+
+export interface NearbyHiltonProperty {
+  id: string;
+  name: string;
+  brandId: string;
+  brandName: string;
+  basePointsPerDollar: 10 | 5 | 3;
+  hotelTierId: HiltonHotelTierId;
+  hotelTierLabel: string;
+  estimatedCashUsd: number;
+  estimatedPointsPerNight: number;
+  pointsRangeLabel: string;
+  shortAddress?: string | null;
+  formattedAddress?: string | null;
+  lat: number;
+  lng: number;
+  distanceMiles: number;
+  rating?: number | null;
+  userRatingCount?: number | null;
+  editorialSummary?: string | null;
+  primaryTypeDisplayName?: string | null;
+  googleMapsUri?: string | null;
+  websiteUri?: string | null;
+  source: NearbyHiltonSource;
+}
+
+export interface NearbyHiltonsApiResponse {
+  status: 'ok' | 'error';
+  source: NearbyHiltonSource;
+  configured: boolean;
+  cached?: boolean;
+  fetchedAt: string;
+  city: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  message?: string;
+  properties: NearbyHiltonProperty[];
 }
 
 export interface HotelsApiResponse {

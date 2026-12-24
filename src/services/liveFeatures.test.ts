@@ -17,7 +17,14 @@ import {
   getStateGasProfile,
   resolveRouteGasPrice,
 } from './gasPriceService';
-import { estimateAirportGroundTransferHoursRT } from './liveDataClient';
+import {
+  MAX_NEARBY_HILTONS_ENTRIES,
+  NEARBY_HILTONS_CACHE_PREFIX,
+  NEARBY_HILTONS_TTL_MS,
+  estimateAirportGroundTransferHoursRT,
+  fetchNearbyHiltons,
+  getCachedNearbyHiltons,
+} from './liveDataClient';
 import {
   calculateRouteBetweenPlaces,
   extractUsStateCode,
@@ -247,5 +254,102 @@ describe('Live Location, Airports, Gas Pricing & Deep-Link Services', () => {
     expect(hiltonPointsUrl).toContain('departureDate=2026-07-20');
     expect(hiltonPointsUrl).toContain('numAdults=2');
     expect(hiltonPointsUrl).toContain('redeemPoints=true');
+  });
+
+  it('caches client-side Nearby Hiltons in localStorage with 7-day TTL and auto-prunes beyond 15 cities', async () => {
+    const storage = createMemoryStorage();
+    let fetchCalls = 0;
+
+    const mockFetch: typeof fetch = async (input) => {
+      fetchCalls += 1;
+      const parsed = new URL(String(input), 'http://localhost');
+      const lat = Number(parsed.searchParams.get('lat'));
+      const lng = Number(parsed.searchParams.get('lng'));
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          source: 'curated',
+          configured: false,
+          fetchedAt: new Date(1_000_000).toISOString(),
+          city: parsed.searchParams.get('city') ?? '',
+          lat,
+          lng,
+          radiusMeters: 28000,
+          properties: [
+            {
+              id: `prop_${lat.toFixed(2)}`,
+              name: 'Hilton Garden Inn Test',
+              brandId: 'hilton_garden_inn',
+              brandName: 'Hilton Garden Inn',
+              basePointsPerDollar: 10,
+              hotelTierId: 'midscale',
+              hotelTierLabel: 'Midscale / Extended',
+              estimatedCashUsd: 190,
+              estimatedPointsPerNight: 45000,
+              pointsRangeLabel: '35,000–55,000 pts/nt',
+              lat,
+              lng,
+              distanceMiles: 1.2,
+              source: 'curated',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const t0 = 50_000_000;
+
+    const first = await fetchNearbyHiltons({
+      lat: 40.6023,
+      lng: -75.4714,
+      city: 'Allentown, PA',
+      fetchImpl: mockFetch,
+      storage,
+      nowMs: t0,
+    });
+    expect(fetchCalls).toBe(1);
+    expect(first.properties).toHaveLength(1);
+
+    // Slightly shifted coordinates within same 2-decimal cell hit 7-day localStorage cache (0 calls)
+    const second = await fetchNearbyHiltons({
+      lat: 40.604,
+      lng: -75.473,
+      city: 'Allentown, PA',
+      fetchImpl: mockFetch,
+      storage,
+      nowMs: t0 + 3 * 24 * 60 * 60 * 1000,
+    });
+    expect(fetchCalls).toBe(1);
+    expect(second.cached).toBe(true);
+
+    // Expires after 7 days
+    const expired = getCachedNearbyHiltons({
+      lat: 40.6023,
+      lng: -75.4714,
+      storage,
+      nowMs: t0 + NEARBY_HILTONS_TTL_MS + 1000,
+    });
+    expect(expired).toBeNull();
+
+    // Auto-prunes oldest cities beyond 15 entries
+    for (let i = 0; i < MAX_NEARBY_HILTONS_ENTRIES + 4; i += 1) {
+      await fetchNearbyHiltons({
+        lat: 30 + i * 0.5,
+        lng: -90 - i * 0.5,
+        city: `City ${i}`,
+        fetchImpl: mockFetch,
+        storage,
+        nowMs: t0 + (i + 1) * 10_000,
+      });
+    }
+
+    let nearbyKeys = 0;
+    for (let i = 0; i < storage.length; i += 1) {
+      if (storage.key(i)?.startsWith(NEARBY_HILTONS_CACHE_PREFIX)) {
+        nearbyKeys += 1;
+      }
+    }
+    expect(nearbyKeys).toBe(MAX_NEARBY_HILTONS_ENTRIES);
   });
 });

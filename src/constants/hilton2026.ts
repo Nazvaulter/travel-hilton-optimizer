@@ -1,4 +1,10 @@
-import type { HiltonBrandRule, HiltonTierId, HiltonTierRule } from '../types/optimizer';
+import type {
+  HiltonBrandRule,
+  HiltonHotelTierId,
+  HiltonHotelTierProfile,
+  HiltonTierId,
+  HiltonTierRule,
+} from '../types/optimizer';
 
 export const HILTON_2026_POLICY_FLAGS = {
   effectiveDateLabel: 'January 1, 2026',
@@ -129,6 +135,17 @@ export const HILTON_2026_BRANDS: HiltonBrandRule[] = [
     complimentaryBreakfastAllGuests: false,
     categoryLabel: '10x Luxury',
     ruleNote: '10 Base Pts/$1 · $25/guest U.S. MyWay F&B credit (up to 2 guests)',
+  },
+  {
+    id: 'slh',
+    name: 'Small Luxury Hotels of the World (SLH)',
+    basePointsPerDollar: 10,
+    defaultUsFnbCreditPerPerson: 0,
+    complimentaryBreakfastAllGuests: true,
+    categoryLabel: '10x Luxury Partner',
+    ruleNote:
+      '10 Base Pts/$1 · Complimentary continental breakfast for Gold/Diamond; award folio incidentals do not earn base points',
+    excludesAwardFolioEarn: true,
   },
   {
     id: 'canopy',
@@ -319,6 +336,100 @@ export const AMEX_SURPASS_2026 = {
   ],
 } as const;
 
+export const HILTON_HOTEL_TIER_ORDER: HiltonHotelTierId[] = [
+  'essentials',
+  'midscale',
+  'upscale',
+  'luxury',
+];
+
+export const HILTON_HOTEL_TIERS: Record<HiltonHotelTierId, HiltonHotelTierProfile> = {
+  essentials: {
+    id: 'essentials',
+    label: 'Essentials',
+    shortLabel: 'Essentials',
+    midpointCashUsd: 145,
+    pointsMin: 20000,
+    pointsMax: 35000,
+    midpointPoints: 27500,
+    pointsRangeLabel: '20,000–35,000 pts/nt',
+    representativeBrandId: 'hampton',
+  },
+  midscale: {
+    id: 'midscale',
+    label: 'Midscale / Extended',
+    shortLabel: 'Midscale',
+    midpointCashUsd: 190,
+    pointsMin: 35000,
+    pointsMax: 55000,
+    midpointPoints: 45000,
+    pointsRangeLabel: '35,000–55,000 pts/nt',
+    representativeBrandId: 'hilton_garden_inn',
+  },
+  upscale: {
+    id: 'upscale',
+    label: 'Full-Service / Upscale',
+    shortLabel: 'Upscale',
+    midpointCashUsd: 255,
+    pointsMin: 55000,
+    pointsMax: 80000,
+    midpointPoints: 67500,
+    pointsRangeLabel: '55,000–80,000 pts/nt',
+    representativeBrandId: 'hilton',
+  },
+  luxury: {
+    id: 'luxury',
+    label: 'Luxury / Elite',
+    shortLabel: 'Luxury',
+    midpointCashUsd: 650,
+    pointsMin: 95000,
+    pointsMax: 150000,
+    midpointPoints: 120000,
+    pointsRangeLabel: '95,000–150,000 pts/nt',
+    representativeBrandId: 'waldorf_astoria',
+  },
+};
+
+export const HILTON_BRAND_TO_HOTEL_TIER: Record<string, HiltonHotelTierId> = {
+  // Essentials
+  spark: 'essentials',
+  tru: 'essentials',
+  home2_suites: 'essentials',
+  hampton: 'essentials',
+  livsmart_studios: 'essentials',
+
+  // Midscale / Extended
+  hilton_garden_inn: 'midscale',
+  homewood_suites: 'midscale',
+  embassy_suites: 'midscale',
+
+  // Full-Service / Upscale
+  hilton: 'upscale',
+  doubletree: 'upscale',
+  curio: 'upscale',
+  canopy: 'upscale',
+  tapestry: 'upscale',
+  tempo: 'upscale',
+  motto: 'upscale',
+  hilton_grand_vacations: 'upscale',
+
+  // Luxury / Elite
+  waldorf_astoria: 'luxury',
+  conrad: 'luxury',
+  lxr: 'luxury',
+  signia: 'luxury',
+  slh: 'luxury',
+};
+
+export function getHiltonHotelTierById(tierId: HiltonHotelTierId): HiltonHotelTierProfile {
+  return HILTON_HOTEL_TIERS[tierId] ?? HILTON_HOTEL_TIERS.midscale;
+}
+
+export function getHiltonHotelTierForBrand(brandId: string): HiltonHotelTierProfile {
+  const tierId = HILTON_BRAND_TO_HOTEL_TIER[brandId] ?? 'upscale';
+  return HILTON_HOTEL_TIERS[tierId];
+}
+
 export function getHiltonBrandById(brandId: string): HiltonBrandRule {
   return (
     HILTON_2026_BRANDS.find((brand) => brand.id === brandId) ??
@@ -338,6 +449,7 @@ const HILTON_BRAND_MATCHERS: Array<{ brandId: string; pattern: RegExp }> = [
   { brandId: 'waldorf_astoria', pattern: /\bwaldorf\s*astoria\b/i },
   { brandId: 'lxr', pattern: /\blxr\b/i },
   { brandId: 'conrad', pattern: /\bconrad\b/i },
+  { brandId: 'slh', pattern: /\b(?:small\s*luxury\s*hotels|\bslh\b)\b/i },
   { brandId: 'canopy', pattern: /\bcanopy\s*(?:by\s*hilton)?\b/i },
   { brandId: 'signia', pattern: /\bsignia\s*(?:by\s*hilton)?\b/i },
   { brandId: 'curio', pattern: /\bcurio\s*(?:collection)?\b/i },

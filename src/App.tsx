@@ -1,16 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DataProvenanceFooter } from './components/DataProvenanceFooter';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { StickyHeader } from './components/StickyHeader';
-import { Tab1TripSetup } from './components/Tab1TripSetup';
 import { Tab2CostEngine } from './components/Tab2CostEngine';
-import { Tab3HiltonEngine } from './components/Tab3HiltonEngine';
-import { Tab4DecisionSummary } from './components/Tab4DecisionSummary';
-import { findNearestAirports, resolveLocalPlaceFallback } from './data/usAirports';
 import { calculateOptimizerResults } from './engine/calculator';
-import {
-  clearFlexibleScanCache,
-} from './services/flexibleFlightsService';
 import {
   clearLiveBrowserCache,
   fetchLiveFlights,
@@ -18,6 +11,7 @@ import {
   fetchLiveHotels,
   fetchLiveQuotaStatus,
   fetchLiveRoute,
+  fetchNearbyHiltons,
   getCachedLiveFlights,
   refreshLiveTripData,
 } from './services/liveDataClient';
@@ -28,6 +22,7 @@ import type {
   HotelsApiResponse,
   LiveFlightItinerary,
   MaxStopsOption,
+  NearbyHiltonsApiResponse,
   OptimizerState,
   SerpApiStopsParam,
   SerpQuotaExceededPayload,
@@ -35,6 +30,7 @@ import type {
   TabId,
   TravelModeId,
 } from './types/optimizer';
+import { correlateCityToNearbyAirports } from './utils/airportPairRanker';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
   filterItinerariesByStopCap,
@@ -45,6 +41,16 @@ import {
   selectBudgetAndStandardSlots,
 } from './utils/flightStopFilter';
 
+const Tab1TripSetup = lazy(() =>
+  import('./components/Tab1TripSetup').then((m) => ({ default: m.Tab1TripSetup })),
+);
+const Tab3HiltonEngine = lazy(() =>
+  import('./components/Tab3HiltonEngine').then((m) => ({ default: m.Tab3HiltonEngine })),
+);
+const Tab4DecisionSummary = lazy(() =>
+  import('./components/Tab4DecisionSummary').then((m) => ({ default: m.Tab4DecisionSummary })),
+);
+
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('compare');
   const [activeCompareModeTab, setActiveCompareModeTab] = useState<TravelModeId>('drive');
@@ -53,6 +59,10 @@ export function App() {
   const [nonstopSearching, setNonstopSearching] = useState(false);
   const [nonstopSearchedKeys, setNonstopSearchedKeys] = useState<string[]>([]);
   const [hotelsData, setHotelsData] = useState<HotelsApiResponse | null>(null);
+  const [nearbyHiltonsData, setNearbyHiltonsData] = useState<NearbyHiltonsApiResponse | null>(
+    null,
+  );
+  const [nearbyHiltonsLoading, setNearbyHiltonsLoading] = useState(false);
   const [flightsLoading, setFlightsLoading] = useState(false);
   const [hotelsLoading, setHotelsLoading] = useState(false);
   const [pairFlightsData, setPairFlightsData] = useState<FlightsApiResponse | null>(null);
@@ -135,6 +145,8 @@ export function App() {
     updateFlyBudget,
     updateFlyStandard,
     applyLiveFlightItinerary,
+    applyNearbyHiltonProperty,
+    applyHiltonTierQuickEstimate,
     applyLiveHotelProperty,
     updateHilton,
     updateYtd,
@@ -162,7 +174,41 @@ export function App() {
     ? (nonstopByKey[selectedPairSearchKey] ?? null)
     : null;
 
-  // Initial route & gas resolution on mount (cached 6h in localStorage + server)
+  const handleFindNearbyHiltons = useCallback(
+    async (opts?: {
+      lat?: number;
+      lng?: number;
+      city?: string;
+      forceRefresh?: boolean;
+    }) => {
+      const current = stateRef.current;
+      const destCity = (opts?.city ?? current.trip.destination).trim();
+      const correlatedDest = correlateCityToNearbyAirports({
+        query: destCity,
+        lat: opts?.lat ?? current.trip.destLat,
+        lng: opts?.lng ?? current.trip.destLng,
+        stateCode: current.trip.destState,
+        limit: 3,
+      });
+      if (!correlatedDest.resolvedCoords) return;
+
+      setNearbyHiltonsLoading(true);
+      try {
+        const resp = await fetchNearbyHiltons({
+          lat: correlatedDest.resolvedCoords.lat,
+          lng: correlatedDest.resolvedCoords.lng,
+          city: destCity,
+          forceRefresh: opts?.forceRefresh,
+        });
+        setNearbyHiltonsData(resp);
+      } finally {
+        setNearbyHiltonsLoading(false);
+      }
+    },
+    [],
+  );
+
+  // Initial route, gas, and cached/curated Nearby Hiltons resolution on mount (0 SerpApi credits)
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -220,6 +266,17 @@ export function App() {
         });
       }
 
+      // Populate proximity-sorted Nearby Hiltons for initial destination (7-day client cache, 0 SerpApi credits)
+      const destLat = routeRes?.destination.lat ?? current.trip.destLat;
+      const destLng = routeRes?.destination.lng ?? current.trip.destLng;
+      if (typeof destLat === 'number' && typeof destLng === 'number') {
+        void handleFindNearbyHiltons({
+          lat: destLat,
+          lng: destLng,
+          city: current.trip.destination,
+        });
+      }
+
       setLastRefreshedAt(new Date().toISOString());
       void syncQuotaReadout(false);
     };
@@ -231,7 +288,8 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-sync live flights whenever airport pair, dates, party size, or server stop tier changes
+  // Rehydrate cached flights ONLY when airport pair, dates, party size, or stop tier change
+  // (0 automatic SerpApi calls on city/airport edits — live flight fetches require explicit Refresh)
   useEffect(() => {
     const dep = state.trip.originAirportIata;
     const arr = state.trip.destAirportIata;
@@ -239,7 +297,6 @@ export function App() {
 
     const currentPairKey = `${dep}->${arr}|${state.trip.startDate}|${state.trip.endDate}|${state.trip.travelers}`;
 
-    // Snapshot Load (already rehydrated from cache in handler) or Flexible Dates handoff: 0 API calls
     if (
       skipNextFlightsSyncRef.current === '__SNAPSHOT__' ||
       skipNextFlightsSyncRef.current === currentPairKey
@@ -249,8 +306,9 @@ export function App() {
     }
 
     let active = true;
-    const syncFlights = async () => {
-      // In Nonstop mode, reuse any already-cached stops=1 response before firing a stops=2 call
+    void Promise.resolve().then(() => {
+      if (!active) return;
+
       if (maxStops === 0) {
         const cachedNonstop = getCachedLiveFlights({
           departureId: dep,
@@ -262,7 +320,6 @@ export function App() {
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (cachedNonstop) {
-          if (!active) return;
           setNonstopByKey((prev) => ({ ...prev, [currentPairKey]: cachedNonstop }));
           setNonstopSearchedKeys((prev) =>
             prev.includes(currentPairKey) ? prev : [...prev, currentPairKey],
@@ -272,33 +329,25 @@ export function App() {
         }
       }
 
-      setFlightsLoading(true);
-      try {
-        const resp = await fetchLiveFlights({
-          departureId: dep,
-          arrivalId: arr,
-          outboundDate: state.trip.startDate,
-          returnDate: state.trip.endDate,
-          adults: state.trip.travelers,
-          stops: autoSerpStops,
-          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
-        });
-        if (!active) return;
-        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
-          recordQuotaExceeded(resp);
-          setFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
-        } else {
-          setFlightsData(resp);
-          if (resp.status === 'ok') {
-            setLastRefreshedAt(resp.fetchedAt);
-          }
-        }
-        void syncQuotaReadout(false);
-      } finally {
-        if (active) setFlightsLoading(false);
+      const cachedFlights = getCachedLiveFlights({
+        departureId: dep,
+        arrivalId: arr,
+        outboundDate: state.trip.startDate,
+        returnDate: state.trip.endDate,
+        adults: state.trip.travelers,
+        stops: autoSerpStops,
+        maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+      });
+
+      if (cachedFlights) {
+        setFlightsData(cachedFlights);
+      } else {
+        // Clear stale flights when airport pair changes so unrelated fares are not shown
+        setFlightsData((prev) =>
+          prev && (prev.departureId !== dep || prev.arrivalId !== arr) ? null : prev,
+        );
       }
-    };
-    void syncFlights();
+    });
     return () => {
       active = false;
     };
@@ -310,8 +359,6 @@ export function App() {
     state.trip.travelers,
     maxStops,
     autoSerpStops,
-    recordQuotaExceeded,
-    syncQuotaReadout,
   ]);
 
   const handleSearchNonstopOnly = useCallback(async () => {
@@ -448,29 +495,45 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveFlightsSelection]);
 
-  const multiOriginIataCsv = useMemo(() => {
-    const resolved =
-      typeof state.trip.originLat === 'number' && typeof state.trip.originLng === 'number'
-        ? { lat: state.trip.originLat, lng: state.trip.originLng }
-        : resolveLocalPlaceFallback(state.trip.origin);
-    if (!resolved) return '';
-    return findNearestAirports(resolved.lat, resolved.lng, 3)
-      .map((m) => m.airport.iata)
-      .join(',');
-  }, [state.trip.originLat, state.trip.originLng, state.trip.origin]);
+  const multiOriginIataCsv = useMemo(
+    () =>
+      correlateCityToNearbyAirports({
+        query: state.trip.origin,
+        lat: state.trip.originLat,
+        lng: state.trip.originLng,
+        stateCode: state.trip.originState,
+        preferredIata: state.trip.originAirportIata,
+        limit: 3,
+      }).iataCsv,
+    [
+      state.trip.origin,
+      state.trip.originLat,
+      state.trip.originLng,
+      state.trip.originState,
+      state.trip.originAirportIata,
+    ],
+  );
 
-  const multiDestIataCsv = useMemo(() => {
-    const resolved =
-      typeof state.trip.destLat === 'number' && typeof state.trip.destLng === 'number'
-        ? { lat: state.trip.destLat, lng: state.trip.destLng }
-        : resolveLocalPlaceFallback(state.trip.destination);
-    if (!resolved) return '';
-    return findNearestAirports(resolved.lat, resolved.lng, 3)
-      .map((m) => m.airport.iata)
-      .join(',');
-  }, [state.trip.destLat, state.trip.destLng, state.trip.destination]);
+  const multiDestIataCsv = useMemo(
+    () =>
+      correlateCityToNearbyAirports({
+        query: state.trip.destination,
+        lat: state.trip.destLat,
+        lng: state.trip.destLng,
+        stateCode: state.trip.destState,
+        preferredIata: state.trip.destAirportIata,
+        limit: 3,
+      }).iataCsv,
+    [
+      state.trip.destination,
+      state.trip.destLat,
+      state.trip.destLng,
+      state.trip.destState,
+      state.trip.destAirportIata,
+    ],
+  );
 
-  // Single multi-airport SerpApi query covering all 3x3 nearest airport pairs (cached 6h)
+  // Rehydrate cached 3x3 multi-airport pairs ONLY (0 automatic SerpApi calls when cities change)
   useEffect(() => {
     if (!multiOriginIataCsv || !multiDestIataCsv || !state.trip.startDate || !state.trip.endDate) {
       return;
@@ -486,34 +549,23 @@ export function App() {
     }
 
     let active = true;
-    const syncMultiAirportPairs = async () => {
-      setPairFlightsLoading(true);
-      try {
-        const resp = await fetchLiveFlights({
-          departureId: multiOriginIataCsv,
-          arrivalId: multiDestIataCsv,
-          outboundDate: state.trip.startDate,
-          returnDate: state.trip.endDate,
-          adults: state.trip.travelers,
-          travelClass: 1,
-          stops: autoSerpStops,
-          maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
-        });
-        if (!active) return;
-        if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
-          recordQuotaExceeded(resp);
-          setPairFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
-        } else {
-          setCheckedPairItineraries([]);
-          setCheckedEmptyPairs([]);
-          setPairFlightsData(resp);
-        }
-        void syncQuotaReadout(false);
-      } finally {
-        if (active) setPairFlightsLoading(false);
-      }
-    };
-    void syncMultiAirportPairs();
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const cachedPairs = getCachedLiveFlights({
+        departureId: multiOriginIataCsv,
+        arrivalId: multiDestIataCsv,
+        outboundDate: state.trip.startDate,
+        returnDate: state.trip.endDate,
+        adults: state.trip.travelers,
+        travelClass: 1,
+        stops: autoSerpStops,
+        maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+      });
+
+      setCheckedPairItineraries([]);
+      setCheckedEmptyPairs([]);
+      setPairFlightsData(cachedPairs);
+    });
     return () => {
       active = false;
     };
@@ -524,9 +576,38 @@ export function App() {
     state.trip.endDate,
     state.trip.travelers,
     autoSerpStops,
-    recordQuotaExceeded,
-    syncQuotaReadout,
   ]);
+
+  const handleCheckAllAirportPairs = useCallback(async () => {
+    const current = stateRef.current;
+    if (!multiOriginIataCsv || !multiDestIataCsv || !current.trip.startDate || !current.trip.endDate) {
+      return;
+    }
+    setPairFlightsLoading(true);
+    try {
+      const resp = await fetchLiveFlights({
+        departureId: multiOriginIataCsv,
+        arrivalId: multiDestIataCsv,
+        outboundDate: current.trip.startDate,
+        returnDate: current.trip.endDate,
+        adults: current.trip.travelers,
+        travelClass: 1,
+        stops: autoSerpStops,
+        maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+      });
+      if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
+        recordQuotaExceeded(resp);
+        setPairFlightsData((prev) => (prev?.status === 'ok' ? prev : resp));
+      } else {
+        setCheckedPairItineraries([]);
+        setCheckedEmptyPairs([]);
+        setPairFlightsData(resp);
+      }
+      void syncQuotaReadout(false);
+    } finally {
+      setPairFlightsLoading(false);
+    }
+  }, [multiOriginIataCsv, multiDestIataCsv, autoSerpStops, recordQuotaExceeded, syncQuotaReadout]);
 
   const handleCheckAirportPair = useCallback(
     async (originIata: string, destIata: string) => {
@@ -715,16 +796,23 @@ export function App() {
     !nonstopAlreadySearched &&
     Boolean(state.trip.originAirportIata && state.trip.destAirportIata);
 
-  // On-demand Google Hotels check (decoupled from mount & Refresh Live Data to save SerpApi credits)
+  // On-demand Google Hotels check (strictly behind explicit "Check Live Rate (1 search)" button)
   const handleCheckHotelRates = useCallback(async () => {
     const current = stateRef.current;
     const dest = current.trip.destination.trim();
     if (!dest || !current.trip.startDate || !current.trip.endDate) return;
 
+    const selectedRealProperty =
+      current.hilton.selectedPropertySource !== 'tier_preset' &&
+      current.hilton.selectedPropertyName
+        ? current.hilton.selectedPropertyName.trim()
+        : undefined;
+
     setHotelsLoading(true);
     try {
       const resp = await fetchLiveHotels({
         destination: dest,
+        propertyName: selectedRealProperty,
         checkInDate: current.trip.startDate,
         checkOutDate: current.trip.endDate,
         adults: current.trip.travelers,
@@ -735,7 +823,14 @@ export function App() {
       } else {
         setHotelsData(resp);
         if (resp.status === 'ok' && resp.properties.length > 0) {
-          applyLiveHotelProperty(resp.properties[0]);
+          const exactMatch = selectedRealProperty
+            ? resp.properties.find(
+                (p) =>
+                  p.name.toLowerCase().includes(selectedRealProperty.toLowerCase()) ||
+                  selectedRealProperty.toLowerCase().includes(p.name.toLowerCase()),
+              )
+            : undefined;
+          applyLiveHotelProperty(exactMatch ?? resp.properties[0]);
         }
       }
       void syncQuotaReadout(false);
@@ -850,7 +945,6 @@ export function App() {
     async (force = true) => {
       if (force) {
         clearLiveBrowserCache();
-        clearFlexibleScanCache();
         setFlexibleScanResult(null);
         setNonstopByKey({});
         setNonstopSearchedKeys([]);
@@ -858,6 +952,7 @@ export function App() {
         setCheckedEmptyPairs([]);
       }
       setIsRefreshingAll(true);
+      setFlightsLoading(true);
       try {
         const current = stateRef.current;
         const { routeRes, gasRes, flightsRes } = await refreshLiveTripData({
@@ -913,6 +1008,7 @@ export function App() {
         setLastRefreshedAt(new Date().toISOString());
         void syncQuotaReadout(true);
       } finally {
+        setFlightsLoading(false);
         setIsRefreshingAll(false);
       }
     },
@@ -936,88 +1032,114 @@ export function App() {
       <PwaInstallBanner />
 
       <main className="main-content">
-        {activeTab === 'setup' ? (
-          <Tab1TripSetup
-            state={state}
-            baselineFlightsData={effectiveFlightsSelection.effectiveFlightsData}
-            flexibleScanResult={flexibleScanResult}
-            onFlexibleScanChange={setFlexibleScanResult}
-            onApplyFlexibleDates={handleApplyFlexibleDates}
-            quotaStatus={quotaStatus}
-            quotaNotice={quotaNotice}
-            hasCachedHotels={Boolean(hotelsData && hotelsData.status === 'ok')}
-            onQuotaExceeded={recordQuotaExceeded}
-            onSyncQuota={syncQuotaReadout}
-            pairRankItineraries={combinedPairItineraries}
-            pairRankLoading={pairFlightsLoading}
-            pairRankConfigured={pairFlightsData?.configured ?? flightsData?.configured ?? false}
-            checkingPairKeys={checkingPairKeys}
-            checkedEmptyPairs={activeCheckedEmptyPairs}
-            canSearchNonstopOnly={canSearchNonstopOnly}
-            nonstopSearching={nonstopSearching}
-            onSearchNonstopOnly={handleSearchNonstopOnly}
-            onCheckAirportPair={handleCheckAirportPair}
-            onApplyFlightItinerary={applyLiveFlightItinerary}
-            onUpdateTrip={updateTrip}
-            onUpdateWallet={updateWallet}
-            onUpdateAssumptions={updateAssumptions}
-            onUpdateDrive={updateDrive}
-            onUpdateFlyBudget={updateFlyBudget}
-            onUpdateFlyStandard={updateFlyStandard}
-            onUpdateHilton={updateHilton}
-            onLoadSnapshot={handleLoadSnapshotCacheOnly}
-            onResetDefaults={resetToDefaults}
-            onRefreshLive={handleRefreshAllLive}
-          />
-        ) : null}
+        <Suspense
+          fallback={
+            <div className="container-narrow editorial-note" role="status">
+              Loading section...
+            </div>
+          }
+        >
+          {activeTab === 'setup' ? (
+            <Tab1TripSetup
+              state={state}
+              baselineFlightsData={effectiveFlightsSelection.effectiveFlightsData}
+              flexibleScanResult={flexibleScanResult}
+              onFlexibleScanChange={setFlexibleScanResult}
+              onApplyFlexibleDates={handleApplyFlexibleDates}
+              quotaStatus={quotaStatus}
+              quotaNotice={quotaNotice}
+              hasCachedHotels={Boolean(hotelsData && hotelsData.status === 'ok')}
+              onQuotaExceeded={recordQuotaExceeded}
+              onSyncQuota={syncQuotaReadout}
+              pairRankItineraries={combinedPairItineraries}
+              pairRankLoading={pairFlightsLoading}
+              pairRankConfigured={
+                pairFlightsData?.configured ??
+                flightsData?.configured ??
+                Boolean(quotaStatus?.configured)
+              }
+              checkingPairKeys={checkingPairKeys}
+              checkedEmptyPairs={activeCheckedEmptyPairs}
+              canSearchNonstopOnly={canSearchNonstopOnly}
+              nonstopSearching={nonstopSearching}
+              onSearchNonstopOnly={handleSearchNonstopOnly}
+              onCheckAirportPair={handleCheckAirportPair}
+              onCheckAllAirportPairs={handleCheckAllAirportPairs}
+              onDestinationConfirmed={(coords) =>
+                void handleFindNearbyHiltons({
+                  lat: coords.lat,
+                  lng: coords.lng,
+                  city: coords.city,
+                })
+              }
+              onApplyFlightItinerary={applyLiveFlightItinerary}
+              onUpdateTrip={updateTrip}
+              onUpdateWallet={updateWallet}
+              onUpdateAssumptions={updateAssumptions}
+              onUpdateDrive={updateDrive}
+              onUpdateFlyBudget={updateFlyBudget}
+              onUpdateFlyStandard={updateFlyStandard}
+              onUpdateHilton={updateHilton}
+              onLoadSnapshot={handleLoadSnapshotCacheOnly}
+              onResetDefaults={resetToDefaults}
+            />
+          ) : null}
 
-        {activeTab === 'compare' ? (
-          <Tab2CostEngine
-            state={state}
-            results={results}
-            flightsData={effectiveFlightsSelection.effectiveFlightsData}
-            flightsLoading={flightsLoading}
-            quotaNotice={quotaNotice}
-            canSearchNonstopOnly={canSearchNonstopOnly}
-            nonstopSearching={nonstopSearching}
-            onSearchNonstopOnly={handleSearchNonstopOnly}
-            activeModeTab={activeCompareModeTab}
-            onSelectModeTab={setActiveCompareModeTab}
-            onChooseMode={setChosenMode}
-            onUpdateTrip={updateTrip}
-            onUpdateDrive={updateDrive}
-            onUpdateFlyBudget={updateFlyBudget}
-            onUpdateFlyStandard={updateFlyStandard}
-            onApplyFlightItinerary={applyLiveFlightItinerary}
-            onGoToTab={setActiveTab}
-          />
-        ) : null}
+          {activeTab === 'compare' ? (
+            <Tab2CostEngine
+              state={state}
+              results={results}
+              flightsData={effectiveFlightsSelection.effectiveFlightsData}
+              flightsLoading={flightsLoading}
+              quotaNotice={quotaNotice}
+              canSearchNonstopOnly={canSearchNonstopOnly}
+              nonstopSearching={nonstopSearching}
+              onSearchNonstopOnly={handleSearchNonstopOnly}
+              activeModeTab={activeCompareModeTab}
+              onSelectModeTab={setActiveCompareModeTab}
+              onChooseMode={setChosenMode}
+              onUpdateTrip={updateTrip}
+              onUpdateDrive={updateDrive}
+              onUpdateFlyBudget={updateFlyBudget}
+              onUpdateFlyStandard={updateFlyStandard}
+              onApplyFlightItinerary={applyLiveFlightItinerary}
+              onGoToTab={setActiveTab}
+            />
+          ) : null}
 
-        {activeTab === 'hilton' ? (
-          <Tab3HiltonEngine
-            state={state}
-            results={results}
-            hotelsData={hotelsData}
-            hotelsLoading={hotelsLoading}
-            quotaNotice={quotaNotice}
-            onCheckHotelRates={handleCheckHotelRates}
-            onUpdateHilton={updateHilton}
-            onApplyHotelProperty={applyLiveHotelProperty}
-            onUpdateAssumptions={updateAssumptions}
-            onUpdateYtd={updateYtd}
-          />
-        ) : null}
+          {activeTab === 'hilton' ? (
+            <Tab3HiltonEngine
+              state={state}
+              results={results}
+              hotelsData={hotelsData}
+              hotelsLoading={hotelsLoading}
+              nearbyHiltonsData={nearbyHiltonsData}
+              nearbyHiltonsLoading={nearbyHiltonsLoading}
+              quotaNotice={quotaNotice}
+              onFindNearbyHiltons={(forceRefresh = false) =>
+                handleFindNearbyHiltons({ forceRefresh })
+              }
+              onCheckHotelRates={handleCheckHotelRates}
+              onUpdateHilton={updateHilton}
+              onApplyNearbyHilton={applyNearbyHiltonProperty}
+              onApplyTierQuickEstimate={applyHiltonTierQuickEstimate}
+              onApplyHotelProperty={applyLiveHotelProperty}
+              onUpdateAssumptions={updateAssumptions}
+              onUpdateYtd={updateYtd}
+            />
+          ) : null}
 
-        {activeTab === 'summary' ? (
-          <Tab4DecisionSummary
-            state={state}
-            results={results}
-            flightsData={flightsData}
-            hotelsData={hotelsData}
-            onChooseMode={setChosenMode}
-            onImportJson={importStateFromJson}
-          />
-        ) : null}
+          {activeTab === 'summary' ? (
+            <Tab4DecisionSummary
+              state={state}
+              results={results}
+              flightsData={flightsData}
+              hotelsData={hotelsData}
+              onChooseMode={setChosenMode}
+              onImportJson={importStateFromJson}
+            />
+          ) : null}
+        </Suspense>
       </main>
 
       <DataProvenanceFooter

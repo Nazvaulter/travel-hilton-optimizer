@@ -38,6 +38,7 @@ function diffNights(checkInDate: string, checkOutDate: string): number {
 
 export async function queryHotelsProxy(params: {
   destination: string;
+  propertyName?: string;
   checkInDate: string;
   checkOutDate: string;
   adults: 1 | 2;
@@ -49,6 +50,7 @@ export async function queryHotelsProxy(params: {
   nowMs?: number;
 }): Promise<HotelsApiResponse> {
   const destination = params.destination.trim();
+  const propertyName = (params.propertyName ?? '').trim();
   const checkInDate = params.checkInDate.trim();
   const checkOutDate = params.checkOutDate.trim();
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
@@ -84,7 +86,9 @@ export async function queryHotelsProxy(params: {
     };
   }
 
-  const cacheKey = `hotels:${destination.toLowerCase()}:${checkInDate}:${checkOutDate}:${adults}`;
+  const cacheKey = propertyName
+    ? `hotels:${destination.toLowerCase()}:${propertyName.toLowerCase()}:${checkInDate}:${checkOutDate}:${adults}`
+    : `hotels:${destination.toLowerCase()}:${checkInDate}:${checkOutDate}:${adults}`;
   if (!params.refresh) {
     const cached = getServerCached<HotelsApiResponse>(cacheKey, nowMs);
     if (cached) {
@@ -119,9 +123,10 @@ export async function queryHotelsProxy(params: {
   }
 
   // Never send no_cache=true so SerpApi's built-in 1-hour cache stays free
+  const queryText = propertyName ? `${propertyName} ${destination}` : `Hilton ${destination}`;
   const searchParams = new URLSearchParams({
     engine: 'google_hotels',
-    q: `Hilton ${destination}`,
+    q: queryText,
     check_in_date: checkInDate,
     check_out_date: checkOutDate,
     adults: String(adults),
@@ -249,6 +254,7 @@ export async function queryHotelsProxy(params: {
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const q = getQueryParams(req);
   const destination = q.get('destination') ?? '';
+  const propertyName = q.get('property_name') ?? undefined;
   const checkInDate = q.get('check_in_date') ?? '';
   const checkOutDate = q.get('check_out_date') ?? '';
   const adults: 1 | 2 = Number(q.get('adults')) === 1 ? 1 : 2;
@@ -256,6 +262,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const result = await queryHotelsProxy({
     destination,
+    propertyName,
     checkInDate,
     checkOutDate,
     adults,

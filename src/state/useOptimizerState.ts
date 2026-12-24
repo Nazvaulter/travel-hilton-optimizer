@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
-import { getHiltonBrandById } from '../constants/hilton2026';
+import {
+  getHiltonBrandById,
+  getHiltonHotelTierById,
+  getHiltonHotelTierForBrand,
+} from '../constants/hilton2026';
 import {
   createDefaultOptimizerState,
   formatIsoDateLocal,
@@ -12,9 +16,11 @@ import type {
   FlyBudgetInputs,
   FlyStandardInputs,
   GlobalAssumptions,
+  HiltonHotelTierId,
   HiltonStayInputs,
   LiveFlightItinerary,
   LiveHotelProperty,
+  NearbyHiltonProperty,
   OptimizerResults,
   OptimizerState,
   TravelModeId,
@@ -412,22 +418,110 @@ export function useOptimizerState() {
     }
   };
 
-  const applyLiveHotelProperty = (property: LiveHotelProperty) => {
+  const applyNearbyHiltonProperty = (property: NearbyHiltonProperty) => {
     const brand = getHiltonBrandById(property.brandId);
     setState((prev) => ({
       ...prev,
       hilton: {
         ...prev.hilton,
         brandId: brand.id,
+        selectedPropertyId: property.id,
         selectedPropertyName: property.name,
-        rateSource: 'live_serpapi',
-        nightlyCashRate: property.nightlyRateUsd,
+        selectedPropertyAddress:
+          property.shortAddress || property.formattedAddress || undefined,
+        selectedPropertyDistanceMiles: property.distanceMiles,
+        selectedPropertyRating: property.rating ?? null,
+        selectedPropertyReviewCount: property.userRatingCount ?? null,
+        selectedPropertyEditorialSummary: property.editorialSummary ?? null,
+        selectedPropertyWebsiteUri: property.websiteUri ?? null,
+        selectedPropertyGoogleMapsUri: property.googleMapsUri ?? null,
+        selectedPropertySource: property.source,
+        rateSource: 'brand_tier_estimate',
+        nightlyCashRate: property.estimatedCashUsd,
+        pointsPerNight: property.estimatedPointsPerNight,
         dailyFnbValuePerPerson: brand.defaultUsFnbCreditPerPerson,
         fnbEnabled: prev.hilton.isOutsideUsBreakfast
           ? true
           : brand.defaultUsFnbCreditPerPerson > 0,
       },
     }));
+  };
+
+  const applyHiltonTierQuickEstimate = (tierId: HiltonHotelTierId) => {
+    const tier = getHiltonHotelTierById(tierId);
+    setState((prev) => {
+      const currentBrandTier = getHiltonHotelTierForBrand(prev.hilton.brandId);
+      const nextBrandId =
+        currentBrandTier.id === tierId ? prev.hilton.brandId : tier.representativeBrandId;
+      const brand = getHiltonBrandById(nextBrandId);
+      return {
+        ...prev,
+        hilton: {
+          ...prev.hilton,
+          brandId: brand.id,
+          selectedPropertyId: `tier_preset:${tierId}`,
+          selectedPropertyName: `${tier.label} (Tier Quick-Estimate)`,
+          selectedPropertyAddress: undefined,
+          selectedPropertyDistanceMiles: null,
+          selectedPropertyRating: null,
+          selectedPropertyReviewCount: null,
+          selectedPropertyEditorialSummary: null,
+          selectedPropertyWebsiteUri: null,
+          selectedPropertyGoogleMapsUri: null,
+          selectedPropertySource: 'tier_preset',
+          rateSource: 'brand_tier_estimate',
+          nightlyCashRate: tier.midpointCashUsd,
+          pointsPerNight: tier.midpointPoints,
+          dailyFnbValuePerPerson: brand.defaultUsFnbCreditPerPerson,
+          fnbEnabled: prev.hilton.isOutsideUsBreakfast
+            ? true
+            : brand.defaultUsFnbCreditPerPerson > 0,
+        },
+      };
+    });
+  };
+
+  const applyLiveHotelProperty = (property: LiveHotelProperty) => {
+    const brand = getHiltonBrandById(property.brandId);
+    setState((prev) => {
+      const sameProperty =
+        prev.hilton.selectedPropertyName?.toLowerCase().trim() ===
+        property.name.toLowerCase().trim();
+      return {
+        ...prev,
+        hilton: {
+          ...prev.hilton,
+          brandId: brand.id,
+          selectedPropertyName: property.name,
+          selectedPropertyId: sameProperty ? prev.hilton.selectedPropertyId : property.id,
+          selectedPropertyAddress: sameProperty ? prev.hilton.selectedPropertyAddress : undefined,
+          selectedPropertyDistanceMiles: sameProperty
+            ? prev.hilton.selectedPropertyDistanceMiles
+            : null,
+          selectedPropertyRating:
+            property.overallRating ?? (sameProperty ? prev.hilton.selectedPropertyRating : null),
+          selectedPropertyReviewCount:
+            property.reviews ?? (sameProperty ? prev.hilton.selectedPropertyReviewCount : null),
+          selectedPropertyEditorialSummary: sameProperty
+            ? prev.hilton.selectedPropertyEditorialSummary
+            : null,
+          selectedPropertyWebsiteUri:
+            property.link ?? (sameProperty ? prev.hilton.selectedPropertyWebsiteUri : null),
+          selectedPropertyGoogleMapsUri: sameProperty
+            ? prev.hilton.selectedPropertyGoogleMapsUri
+            : null,
+          selectedPropertySource: sameProperty
+            ? (prev.hilton.selectedPropertySource ?? 'live_serpapi')
+            : 'live_serpapi',
+          rateSource: 'live_serpapi',
+          nightlyCashRate: property.nightlyRateUsd,
+          dailyFnbValuePerPerson: brand.defaultUsFnbCreditPerPerson,
+          fnbEnabled: prev.hilton.isOutsideUsBreakfast
+            ? true
+            : brand.defaultUsFnbCreditPerPerson > 0,
+        },
+      };
+    });
   };
 
   const updateHilton = (patch: Partial<HiltonStayInputs>) => {
@@ -500,6 +594,8 @@ export function useOptimizerState() {
     updateFlyBudget,
     updateFlyStandard,
     applyLiveFlightItinerary,
+    applyNearbyHiltonProperty,
+    applyHiltonTierQuickEstimate,
     applyLiveHotelProperty,
     updateHilton,
     updateYtd,

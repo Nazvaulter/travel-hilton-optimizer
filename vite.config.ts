@@ -4,6 +4,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
 import flightsHandler from './api/flights.ts';
 import gasHandler from './api/gas.ts';
+import hiltonNearbyHandler from './api/hilton-nearby.ts';
 import hotelsHandler from './api/hotels.ts';
 import quotaHandler from './api/quota.ts';
 import routeHandler from './api/route.ts';
@@ -26,6 +27,10 @@ function apiProxyPlugin(): Plugin {
           }
           if (urlPath === '/api/hotels') {
             await hotelsHandler(req, res);
+            return;
+          }
+          if (urlPath === '/api/hilton-nearby') {
+            await hiltonNearbyHandler(req, res);
             return;
           }
           if (urlPath === '/api/gas') {
@@ -76,6 +81,9 @@ export default defineConfig(({ mode }) => {
   }
   if (env.EIA_API_KEY && !process.env.EIA_API_KEY) {
     process.env.EIA_API_KEY = env.EIA_API_KEY;
+  }
+  if (env.GOOGLE_PLACES_API_KEY && !process.env.GOOGLE_PLACES_API_KEY) {
+    process.env.GOOGLE_PLACES_API_KEY = env.GOOGLE_PLACES_API_KEY;
   }
 
   return {

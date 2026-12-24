@@ -112,7 +112,9 @@ export function Tab4DecisionSummary({
   const hotelSourceShort =
     hotelsData?.status === 'ok' || state.hilton.rateSource === 'live_serpapi'
       ? 'LIVE · GOOGLE HOTELS'
-      : 'MANUAL RATE';
+      : state.hilton.rateSource === 'brand_tier_estimate'
+        ? 'ESTIMATED · BRAND AVG'
+        : 'MANUAL RATE';
 
   const handleCopySummary = async () => {
     const text = buildTextSummary(state, results);

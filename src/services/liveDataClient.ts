@@ -4,6 +4,7 @@ import type {
   FuelGrade,
   GasApiResponse,
   HotelsApiResponse,
+  NearbyHiltonsApiResponse,
   RouteApiResponse,
   SerpQuotaStatusResponse,
 } from '../types/optimizer';
@@ -21,6 +22,9 @@ import {
 export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v3:';
 export const MAX_CLIENT_CACHE_ENTRIES = 40;
+export const NEARBY_HILTONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const NEARBY_HILTONS_CACHE_PREFIX = 'hilton_optimizer_nearby_hiltons_v1:';
+export const MAX_NEARBY_HILTONS_ENTRIES = 15;
 const FLEXIBLE_SCAN_CACHE_PREFIX = 'hilton_optimizer_flex_flights_v1:';
 const LEGACY_CACHE_PREFIXES = [
   'hilton_optimizer_live_cache_v1:',
@@ -504,8 +508,179 @@ export async function fetchLiveFlights(params: {
   };
 }
 
+export function buildNearbyHiltonsClientKey(lat: number, lng: number): string {
+  return `${lat.toFixed(2)}:${lng.toFixed(2)}`;
+}
+
+export function pruneNearbyHiltonsCache(
+  storage?: Storage,
+  nowMs = Date.now(),
+  maxEntries = MAX_NEARBY_HILTONS_ENTRIES,
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    const validEntries: Array<{ key: string; savedAt: number }> = [];
+    const keysToDelete: string[] = [];
+
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (!k || !k.startsWith(NEARBY_HILTONS_CACHE_PREFIX)) continue;
+      const raw = store.getItem(k);
+      if (!raw) {
+        keysToDelete.push(k);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(raw) as Partial<ClientCacheEntry<unknown>>;
+        if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt >= NEARBY_HILTONS_TTL_MS) {
+          keysToDelete.push(k);
+        } else {
+          validEntries.push({ key: k, savedAt: parsed.savedAt });
+        }
+      } catch {
+        keysToDelete.push(k);
+      }
+    }
+
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => a.savedAt - b.savedAt);
+      const excess = validEntries.length - maxEntries;
+      for (let i = 0; i < excess; i += 1) {
+        store.removeItem(validEntries[i].key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getCachedNearbyHiltons(params: {
+  lat: number;
+  lng: number;
+  storage?: Storage;
+  nowMs?: number;
+}): NearbyHiltonsApiResponse | null {
+  if (!Number.isFinite(params.lat) || !Number.isFinite(params.lng)) return null;
+  try {
+    const nowMs = params.nowMs ?? Date.now();
+    const store = params.storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    const fullKey = `${NEARBY_HILTONS_CACHE_PREFIX}${buildNearbyHiltonsClientKey(params.lat, params.lng)}`;
+    const raw = store?.getItem(fullKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ClientCacheEntry<NearbyHiltonsApiResponse>>;
+    if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt >= NEARBY_HILTONS_TTL_MS) {
+      store?.removeItem(fullKey);
+      return null;
+    }
+    return parsed.data ? { ...parsed.data, cached: true } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeNearbyHiltonsCache(
+  lat: number,
+  lng: number,
+  data: NearbyHiltonsApiResponse,
+  storage?: Storage,
+  nowMs = Date.now(),
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    const fullKey = `${NEARBY_HILTONS_CACHE_PREFIX}${buildNearbyHiltonsClientKey(lat, lng)}`;
+    store.setItem(fullKey, JSON.stringify({ savedAt: nowMs, data }));
+    pruneNearbyHiltonsCache(store, nowMs, MAX_NEARBY_HILTONS_ENTRIES);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function fetchNearbyHiltons(params: {
+  lat: number;
+  lng: number;
+  city?: string;
+  forceRefresh?: boolean;
+  fetchImpl?: typeof fetch;
+  storage?: Storage;
+  nowMs?: number;
+}): Promise<NearbyHiltonsApiResponse> {
+  const nowMs = params.nowMs ?? Date.now();
+  const city = (params.city ?? '').trim();
+
+  if (!Number.isFinite(params.lat) || !Number.isFinite(params.lng)) {
+    return {
+      status: 'error',
+      source: 'curated',
+      configured: false,
+      fetchedAt: new Date(nowMs).toISOString(),
+      city,
+      lat: 0,
+      lng: 0,
+      radiusMeters: 28000,
+      message: 'Valid destination coordinates are required to find nearby Hiltons.',
+      properties: [],
+    };
+  }
+
+  if (!params.forceRefresh) {
+    const cached = getCachedNearbyHiltons({
+      lat: params.lat,
+      lng: params.lng,
+      storage: params.storage,
+      nowMs,
+    });
+    if (cached) return cached;
+  }
+
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const q = new URLSearchParams({
+    lat: String(params.lat),
+    lng: String(params.lng),
+  });
+  if (city) q.set('city', city);
+  if (params.forceRefresh) q.set('refresh', '1');
+
+  try {
+    const resp = await fetchImpl(`/api/hilton-nearby?${q.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as NearbyHiltonsApiResponse;
+      if (json && json.status === 'ok') {
+        if (json.properties.length > 0) {
+          writeNearbyHiltonsCache(params.lat, params.lng, json, params.storage, nowMs);
+        }
+        return json;
+      }
+    }
+  } catch {
+    // Graceful offline fallback
+  }
+
+  return {
+    status: 'ok',
+    source: 'curated',
+    configured: false,
+    cached: false,
+    fetchedAt: new Date(nowMs).toISOString(),
+    city,
+    lat: params.lat,
+    lng: params.lng,
+    radiusMeters: 28000,
+    message: 'Nearby Hilton lookup unavailable; use Tier Quick-Estimate below or Check Live Rate.',
+    properties: [],
+  };
+}
+
 export async function fetchLiveHotels(params: {
   destination: string;
+  propertyName?: string;
   checkInDate: string;
   checkOutDate: string;
   adults: 1 | 2;
@@ -515,9 +690,12 @@ export async function fetchLiveHotels(params: {
   nowMs?: number;
 }): Promise<HotelsApiResponse> {
   const dest = params.destination.trim();
+  const propName = (params.propertyName ?? '').trim();
   const adults: 1 | 2 = params.adults === 1 ? 1 : 2;
   const nowMs = params.nowMs ?? Date.now();
-  const cacheKey = `hotels:${dest.toLowerCase()}:${params.checkInDate}:${params.checkOutDate}:${adults}`;
+  const cacheKey = propName
+    ? `hotels:${dest.toLowerCase()}:${propName.toLowerCase()}:${params.checkInDate}:${params.checkOutDate}:${adults}`
+    : `hotels:${dest.toLowerCase()}:${params.checkInDate}:${params.checkOutDate}:${adults}`;
 
   if (!params.forceRefresh) {
     const cached = readClientCache<HotelsApiResponse>(cacheKey, params.storage, nowMs);
@@ -531,6 +709,7 @@ export async function fetchLiveHotels(params: {
     check_out_date: params.checkOutDate,
     adults: String(adults),
   });
+  if (propName) q.set('property_name', propName);
   if (params.forceRefresh) q.set('refresh', '1');
 
   try {

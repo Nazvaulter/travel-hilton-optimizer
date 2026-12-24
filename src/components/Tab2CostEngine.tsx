@@ -494,8 +494,9 @@ export function Tab2CostEngine({
           </a>
         </div>
         <div className="field-hint" style={{ marginTop: '0.25rem' }}>
-          Live flight search is not configured on this server; paste your quote below or open Google
-          Flights.
+          {flightsData?.status === 'unconfigured'
+            ? 'Live flight search is not configured on this server; paste your quote below or open Google Flights.'
+            : `Click Refresh Live Data above to load live fares for ${airportPairLabel} (0 searches spent on city changes), paste your quote below, or open Google Flights.`}
         </div>
       </div>
     );
