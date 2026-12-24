@@ -164,7 +164,8 @@ export default defineConfig(({ mode }) => {
               },
             },
             {
-              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/') && url.pathname !== '/api/quota',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'api-live-cache',

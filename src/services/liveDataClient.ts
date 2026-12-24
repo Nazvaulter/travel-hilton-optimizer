@@ -20,6 +20,8 @@ import {
 
 export const CLIENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const CLIENT_CACHE_PREFIX = 'hilton_optimizer_live_cache_v3:';
+export const MAX_CLIENT_CACHE_ENTRIES = 40;
+const FLEXIBLE_SCAN_CACHE_PREFIX = 'hilton_optimizer_flex_flights_v1:';
 const LEGACY_CACHE_PREFIXES = [
   'hilton_optimizer_live_cache_v1:',
   'hilton_optimizer_live_cache_v2:',
@@ -69,6 +71,53 @@ function readClientCache<T>(key: string, storage?: Storage, nowMs = Date.now()):
   }
 }
 
+export function pruneClientCache(
+  storage?: Storage,
+  nowMs = Date.now(),
+  maxEntries = MAX_CLIENT_CACHE_ENTRIES,
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    const validEntries: Array<{ key: string; savedAt: number }> = [];
+    const keysToDelete: string[] = [];
+
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (!k || !k.startsWith(CLIENT_CACHE_PREFIX)) continue;
+      const raw = store.getItem(k);
+      if (!raw) {
+        keysToDelete.push(k);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(raw) as Partial<ClientCacheEntry<unknown>>;
+        if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt >= CLIENT_CACHE_TTL_MS) {
+          keysToDelete.push(k);
+        } else {
+          validEntries.push({ key: k, savedAt: parsed.savedAt });
+        }
+      } catch {
+        keysToDelete.push(k);
+      }
+    }
+
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => a.savedAt - b.savedAt);
+      const excess = validEntries.length - maxEntries;
+      for (let i = 0; i < excess; i += 1) {
+        store.removeItem(validEntries[i].key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function writeClientCache<T>(
   key: string,
   data: T,
@@ -77,7 +126,9 @@ function writeClientCache<T>(
 ): void {
   try {
     const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
-    store?.setItem(`${CLIENT_CACHE_PREFIX}${key}`, JSON.stringify({ savedAt: nowMs, data }));
+    if (!store) return;
+    store.setItem(`${CLIENT_CACHE_PREFIX}${key}`, JSON.stringify({ savedAt: nowMs, data }));
+    pruneClientCache(store, nowMs, MAX_CLIENT_CACHE_ENTRIES);
   } catch {
     // ignore storage quota errors
   }
@@ -93,6 +144,7 @@ export function clearLiveBrowserCache(storage?: Storage): void {
       if (
         k &&
         (k.startsWith(CLIENT_CACHE_PREFIX) ||
+          k.startsWith(FLEXIBLE_SCAN_CACHE_PREFIX) ||
           LEGACY_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
       ) {
         keysToDelete.push(k);

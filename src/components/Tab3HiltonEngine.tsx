@@ -34,6 +34,18 @@ interface Tab3HiltonEngineProps {
 const STANDARD_10X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 10);
 const REDUCED_5X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 5);
 
+function formatShortTimestamp(iso?: string | null): string | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 export function Tab3HiltonEngine({
   state,
   results,
@@ -62,6 +74,11 @@ export function Tab3HiltonEngine({
     hotel.activeStay.grossHotelCashUsd,
     hotel.activeStay.fnbCreditValueUsd,
   );
+  const hotelsDatesMismatch = Boolean(
+    hotelsData?.status === 'ok' &&
+      (hotelsData.checkInDate !== trip.startDate || hotelsData.checkOutDate !== trip.endDate),
+  );
+  const hotelsFetchedLabel = formatShortTimestamp(hotelsData?.fetchedAt);
 
   const hiltonRatesUrl = useMemo(
     () =>
@@ -119,7 +136,7 @@ export function Tab3HiltonEngine({
               target="_blank"
               rel="noopener noreferrer"
             >
-              Check Points &amp; Member Rate on Hilton.com -&gt;
+              Check Points &amp; Member Rate on Hilton.com →
             </a>
           </div>
         </div>
@@ -130,9 +147,27 @@ export function Tab3HiltonEngine({
           </div>
         ) : hotelsData?.status === 'ok' && hotelsData.properties.length > 0 ? (
           <>
+            {hotelsDatesMismatch ? (
+              <div
+                id="hilton-stale-hotels-banner"
+                className="editorial-note champagne tabular-nums"
+                style={{ marginBottom: '0.65rem' }}
+              >
+                <strong>
+                  STALE · PRIOR DATES ({hotelsData.checkInDate} to {hotelsData.checkOutDate})
+                </strong>{' '}
+                — Your trip dates are now {trip.startDate} to {trip.endDate}. Click Check Hotel
+                Rate above to refresh Hilton rates for the current dates.
+              </div>
+            ) : (
+              <div className="field-hint tabular-nums" style={{ marginBottom: '0.45rem' }}>
+                {hotelsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE HOTELS
+                {hotelsFetchedLabel ? ` · ${hotelsFetchedLabel}` : ''}
+              </div>
+            )}
             {quotaNotice ? (
               <div className="editorial-note champagne" style={{ marginBottom: '0.65rem' }}>
-                Weekly live search quota reached ({quotaNotice.used}/{quotaNotice.weekCeiling}) —
+                Weekly live search limit reached ({quotaNotice.used}/{quotaNotice.weekCeiling}) —
                 showing cached Hilton properties; next allotment unlocks {quotaNotice.nextUnlockDate}.
               </div>
             ) : null}
@@ -180,10 +215,10 @@ export function Tab3HiltonEngine({
             <span className="provenance-tag">
               {hilton.rateSource === 'live_serpapi'
                 ? 'LIVE · GOOGLE HOTELS'
-                : 'CATALOG / MANUAL-FIRST · SAVES SERPAPI CREDITS'}
+                : 'CATALOG / MANUAL-FIRST · SAVES LIVE SEARCHES'}
             </span>
             <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-              Live hotel lookups are on-demand so Refresh Live Data spends SerpApi credits only on
+              Live hotel lookups are on-demand so Refresh Live Data spends live searches only on
               flights. Select your Hilton brand and rate below, or click Check Hotel Rate above.
             </p>
           </div>
@@ -968,7 +1003,12 @@ export function Tab3HiltonEngine({
               <span className="val">{formatPoints(hotel.activeStay.totalHotelPointsEarned)}</span>
             </div>
             <div className="foot-line">
-              <span>Transport / Gas / Airfare Surpass Points</span>
+              <span>
+                Transport / Gas / Airfare Points
+                {spendBasisColumn.mode !== 'drive' && airfarePaymentCard === 'aa_card'
+                  ? ' (cost-neutral 3x est.)'
+                  : ''}
+              </span>
               <span className="val">{formatPoints(spendBasisColumn.transportPointsEarned)}</span>
             </div>
             <div className="foot-line total">

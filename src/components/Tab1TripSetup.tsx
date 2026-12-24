@@ -14,11 +14,13 @@ import {
 } from '../services/locationRouteService';
 import type {
   DriveInputs,
+  FlexibleFlightScanResult,
   FlightsApiResponse,
   FlyBudgetInputs,
   FlyStandardInputs,
   FuelGrade,
   GlobalAssumptions,
+  HiltonStayInputs,
   LiveFlightItinerary,
   OptimizerState,
   SerpQuotaExceededPayload,
@@ -46,6 +48,17 @@ import { NumericInput } from './NumericInput';
 interface Tab1TripSetupProps {
   state: OptimizerState;
   baselineFlightsData: FlightsApiResponse | null;
+  flexibleScanResult: FlexibleFlightScanResult | null;
+  onFlexibleScanChange: (result: FlexibleFlightScanResult | null) => void;
+  onApplyFlexibleDates: (params: {
+    startDate: string;
+    endDate: string;
+    nights: number;
+    originIata: string;
+    destIata: string;
+    bestItinerary: LiveFlightItinerary | null;
+    cachedFlightsResponse: FlightsApiResponse | null;
+  }) => void;
   quotaStatus: SerpQuotaStatusResponse | null;
   quotaNotice: SerpQuotaExceededPayload | null;
   hasCachedHotels: boolean;
@@ -71,6 +84,7 @@ interface Tab1TripSetupProps {
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
   onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
+  onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onLoadSnapshot: (snapshotState: OptimizerState) => void;
   onResetDefaults: () => void;
   onRefreshLive: (force?: boolean) => Promise<void>;
@@ -86,6 +100,9 @@ const CPP_QUICK_VALUES = [
 export function Tab1TripSetup({
   state,
   baselineFlightsData,
+  flexibleScanResult,
+  onFlexibleScanChange,
+  onApplyFlexibleDates,
   quotaStatus,
   quotaNotice,
   hasCachedHotels,
@@ -107,6 +124,7 @@ export function Tab1TripSetup({
   onUpdateDrive,
   onUpdateFlyBudget,
   onUpdateFlyStandard,
+  onUpdateHilton,
   onLoadSnapshot,
   onResetDefaults,
   onRefreshLive,
@@ -132,7 +150,7 @@ export function Tab1TripSetup({
     };
   }, []);
 
-  const { trip, assumptions, wallet, drive, flyStandard } = state;
+  const { trip, assumptions, wallet, drive, flyStandard, hilton } = state;
   const maxStops = normalizeMaxStops(trip.maxStops);
   const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const fuelGrade: FuelGrade = assumptions.fuelGrade ?? 'regular';
@@ -668,7 +686,7 @@ export function Tab1TripSetup({
                         <span className="pair-row-main">
                           <span className="pair-row-top">
                             <strong className="pair-route tabular-nums">
-                              {row.originIata} -&gt; {row.destIata}
+                              {row.originIata} → {row.destIata}
                             </strong>
                             {row.winnerBadge ? (
                               <span className="pair-tag">{row.winnerBadge}</span>
@@ -688,7 +706,7 @@ export function Tab1TripSetup({
                                   ? pairRankResult.pricedPairCount === 0 && !pairRankLoading
                                     ? noMatchStopLabel
                                     : 'Not in top 3x3 results'
-                                  : 'Set SERPAPI_KEY for live pair fares'}
+                                  : 'Live pair fares unavailable — enter fare manually or track below'}
                           </span>
                         </span>
 
@@ -829,19 +847,15 @@ export function Tab1TripSetup({
             travelers={trip.travelers}
             maxStops={maxStops}
             baselineFlightsData={baselineFlightsData}
+            liveScanResult={flexibleScanResult}
+            onScanResultChange={onFlexibleScanChange}
             quotaStatus={quotaStatus}
             quotaNotice={quotaNotice}
             hasCachedHotels={hasCachedHotels}
-            onUseDates={({ startDate: nextStart, endDate: nextEnd, nights: nextNights, originIata: nextOrigin, destIata: nextDest }) => {
-              onUpdateTrip({
-                startDate: nextStart,
-                endDate: nextEnd,
-                nights: nextNights,
-                originAirportIata: nextOrigin || undefined,
-                destAirportIata: nextDest || undefined,
-              });
-              if (nextOrigin && nextDest) {
-                syncAirportTransferHours(nextOrigin, nextDest);
+            onUseDates={(params) => {
+              onApplyFlexibleDates(params);
+              if (params.originIata && params.destIata) {
+                syncAirportTransferHours(params.originIata, params.destIata);
               }
             }}
             onQuotaExceeded={onQuotaExceeded}
@@ -941,7 +955,7 @@ export function Tab1TripSetup({
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                AAA State Averages -&gt;
+                AAA State Averages →
               </a>
               <select
                 id="select-fuel-grade-inline"
@@ -1027,7 +1041,7 @@ export function Tab1TripSetup({
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="input-setup-stopover-meals">
-                      Meal Estimate (each way)
+                      Meal Estimate (party / stop)
                       <span className="field-hint tabular-nums">
                         {formatUsd(drive.enRouteMealsUsd * 2)} RT
                       </span>
@@ -1302,23 +1316,40 @@ export function Tab1TripSetup({
 
               <div className="field">
                 <span className="field-label">
-                  Calendar Quarter(s) Spanned
-                  <span className="field-hint">Surpass $50/quarter credit window</span>
+                  Surpass Quarterly Hilton Credits
+                  <span className="field-hint">
+                    Dates span {trip.quartersSpanned}{' '}
+                    {trip.quartersSpanned === 1 ? 'calendar quarter' : 'calendar quarters'}
+                  </span>
                 </span>
                 <div className="segmented">
                   <button
+                    id="btn-quarters-0"
+                    type="button"
+                    className={`seg-btn ${hilton.unusedQuarterlyCreditsCount === 0 ? 'active' : ''}`}
+                    onClick={() => onUpdateHilton({ unusedQuarterlyCreditsCount: 0 })}
+                  >
+                    None ($0)
+                  </button>
+                  <button
                     id="btn-quarters-1"
                     type="button"
-                    className={`seg-btn ${trip.quartersSpanned === 1 ? 'active' : ''}`}
-                    onClick={() => onUpdateTrip({ quartersSpanned: 1 })}
+                    className={`seg-btn ${hilton.unusedQuarterlyCreditsCount === 1 ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateTrip({ quartersSpanned: 1 });
+                      onUpdateHilton({ unusedQuarterlyCreditsCount: 1 });
+                    }}
                   >
                     1 Quarter ($50)
                   </button>
                   <button
                     id="btn-quarters-2"
                     type="button"
-                    className={`seg-btn ${trip.quartersSpanned === 2 ? 'active' : ''}`}
-                    onClick={() => onUpdateTrip({ quartersSpanned: 2 })}
+                    className={`seg-btn ${hilton.unusedQuarterlyCreditsCount === 2 ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateTrip({ quartersSpanned: 2 });
+                      onUpdateHilton({ unusedQuarterlyCreditsCount: 2 });
+                    }}
                   >
                     2 Quarters ($100)
                   </button>
@@ -1334,7 +1365,7 @@ export function Tab1TripSetup({
         <div className="sub-section-head">
           <h3 className="sub-section-title">Saved Trip Snapshots</h3>
           <span className="sub-section-caption tabular-nums">
-            {snapshots.length}/{MAX_SAVED_SNAPSHOTS} saved locally · 0 API credits
+            {snapshots.length}/{MAX_SAVED_SNAPSHOTS} saved locally · 0 live searches
           </span>
         </div>
 

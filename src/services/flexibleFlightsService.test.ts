@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatIsoDateLocal } from '../constants/presets';
 import type {
   FlightsApiResponse,
   LiveFlightItinerary,
@@ -8,16 +9,22 @@ import { buildGoogleFlightsUrl } from './deepLinks';
 import {
   FLEXIBLE_CACHE_PREFIX,
   FLEXIBLE_CACHE_TTL_MS,
+  MAX_FLEXIBLE_CACHE_ENTRIES,
   MAX_FLEXIBLE_SCAN_CREDITS,
   buildFlexibleDateWindows,
   buildFlexibleScanCacheKey,
+  clearFlexibleScanCache,
   computeTripLengthDays,
   estimateFlexibleScanPlan,
+  matchesBaselineResponse,
   pickBestEligibleItinerary,
   readFlexibleScanCache,
+  rehydratePartialFlexibleScan,
   runFlexibleFlightScan,
   shiftIsoDateUtc,
+  writeFlexibleScanCache,
 } from './flexibleFlightsService';
+import { clearLiveBrowserCache, getCachedLiveFlights } from './liveDataClient';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -742,5 +749,325 @@ describe('Flexible ±1 Week Flight Comparison Service', () => {
       travelers: 2,
     });
     expect(pairUrl).toContain('2+adults');
+  });
+
+  it('validates maxDurationMinutes, travelClass, and stop tier strictly in matchesBaselineResponse', () => {
+    const valid = makeFlightsResponse({
+      outboundDate: '2027-01-23',
+      returnDate: '2027-01-27',
+      stops: 2,
+    });
+    expect(
+      matchesBaselineResponse({
+        baselineResponse: valid,
+        originIata: 'SAV',
+        destIata: 'ABE',
+        outboundDate: '2027-01-23',
+        returnDate: '2027-01-27',
+        travelers: 2,
+        maxStops: 1,
+        maxDurationMinutes: 900,
+      }),
+    ).not.toBeNull();
+
+    // Rejects mismatched or undefined maxDurationMinutes
+    expect(
+      matchesBaselineResponse({
+        baselineResponse: { ...valid, maxDurationMinutes: 360 },
+        originIata: 'SAV',
+        destIata: 'ABE',
+        outboundDate: '2027-01-23',
+        returnDate: '2027-01-27',
+        travelers: 2,
+        maxStops: 1,
+        maxDurationMinutes: 900,
+      }),
+    ).toBeNull();
+    expect(
+      matchesBaselineResponse({
+        baselineResponse: { ...valid, maxDurationMinutes: undefined },
+        originIata: 'SAV',
+        destIata: 'ABE',
+        outboundDate: '2027-01-23',
+        returnDate: '2027-01-27',
+        travelers: 2,
+        maxStops: 1,
+        maxDurationMinutes: 900,
+      }),
+    ).toBeNull();
+
+    // Rejects mismatched travelClass
+    expect(
+      matchesBaselineResponse({
+        baselineResponse: { ...valid, travelClass: 3 },
+        originIata: 'SAV',
+        destIata: 'ABE',
+        outboundDate: '2027-01-23',
+        returnDate: '2027-01-27',
+        travelers: 2,
+        maxStops: 1,
+        maxDurationMinutes: 900,
+      }),
+    ).toBeNull();
+
+    // Rejects looser stops=3 when maxStops=1
+    expect(
+      matchesBaselineResponse({
+        baselineResponse: { ...valid, stops: 3 },
+        originIata: 'SAV',
+        destIata: 'ABE',
+        outboundDate: '2027-01-23',
+        returnDate: '2027-01-27',
+        travelers: 2,
+        maxStops: 1,
+        maxDurationMinutes: 900,
+      }),
+    ).toBeNull();
+  });
+
+  it('prunes expired and excess flex cache entries, clears flex cache on Refresh Live Data, and uses local date for todayIso', () => {
+    // Local date helper formats local calendar fields (not UTC rollover)
+    const localEvening = new Date(2026, 11, 24, 22, 30, 0);
+    expect(formatIsoDateLocal(localEvening)).toBe('2026-12-24');
+
+    const storage = createMemoryStorage();
+    const baseNow = Date.UTC(2026, 11, 24, 15, 0, 0);
+
+    // Seed an expired entry
+    storage.setItem(
+      `${FLEXIBLE_CACHE_PREFIX}EXPIRED:KEY`,
+      JSON.stringify({
+        savedAt: baseNow - FLEXIBLE_CACHE_TTL_MS - 10_000,
+        data: { cacheKey: 'EXPIRED:KEY', windows: [] },
+      }),
+    );
+
+    // Write MAX_FLEXIBLE_CACHE_ENTRIES + 3 valid entries -> expired removed + capped to MAX_FLEXIBLE_CACHE_ENTRIES
+    for (let i = 0; i < MAX_FLEXIBLE_CACHE_ENTRIES + 3; i += 1) {
+      const key = `SAV->ABE:2027-02-${String(i + 1).padStart(2, '0')}:2027-02-${String(i + 5).padStart(2, '0')}:4d:2a:s1:d900`;
+      writeFlexibleScanCache(
+        {
+          cacheKey: key,
+          originIata: 'SAV',
+          destIata: 'ABE',
+          baseStartDate: `2027-02-${String(i + 1).padStart(2, '0')}`,
+          baseEndDate: `2027-02-${String(i + 5).padStart(2, '0')}`,
+          tripLengthDays: 4,
+          travelers: 2,
+          maxStops: 1,
+          maxDurationMinutes: 900,
+          checkedAt: new Date(baseNow + i * 1000).toISOString(),
+          fromCache: false,
+          creditsUsed: 4,
+          windows: [],
+          quotaNotice: null,
+          statusMessage: null,
+        },
+        storage,
+        baseNow + i * 1000,
+      );
+    }
+
+    expect(storage.getItem(`${FLEXIBLE_CACHE_PREFIX}EXPIRED:KEY`)).toBeNull();
+    let flexCount = 0;
+    for (let i = 0; i < storage.length; i += 1) {
+      if (storage.key(i)?.startsWith(FLEXIBLE_CACHE_PREFIX)) flexCount += 1;
+    }
+    expect(flexCount).toBe(MAX_FLEXIBLE_CACHE_ENTRIES);
+
+    // clearLiveBrowserCache (used by Refresh Live Data) also clears flex cache entries
+    clearLiveBrowserCache(storage);
+    let remainingAfterClear = 0;
+    for (let i = 0; i < storage.length; i += 1) {
+      if (storage.key(i)?.startsWith(FLEXIBLE_CACHE_PREFIX)) remainingAfterClear += 1;
+    }
+    expect(remainingAfterClear).toBe(0);
+    clearFlexibleScanCache(storage);
+  });
+
+  it('supports forceRefresh, keeps server-cached hits out of effectiveLiveBudget, and rehydrates partial 429 windows with 0 calls', async () => {
+    const storage = createMemoryStorage();
+    const nowMs = Date.UTC(2026, 11, 24, 15, 0, 0);
+    const baseline = makeFlightsResponse({
+      outboundDate: '2027-01-23',
+      returnDate: '2027-01-27',
+    });
+
+    // Server returns cached=true for first 2 windows and live for next 2 with remainingThisWeek=2 -> all 4 succeed
+    let calls = 0;
+    const mixedServerCacheFetch: typeof fetch = async (input) => {
+      calls += 1;
+      const parsed = new URL(String(input), 'http://localhost');
+      const outboundDate = parsed.searchParams.get('outbound_date') ?? '';
+      const returnDate = parsed.searchParams.get('return_date') ?? '';
+      return new Response(
+        JSON.stringify(
+          makeFlightsResponse({
+            outboundDate,
+            returnDate,
+            cached: calls <= 2,
+          }),
+        ),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await runFlexibleFlightScan({
+      originIata: 'SAV',
+      destIata: 'ABE',
+      baseStartDate: '2027-01-23',
+      baseEndDate: '2027-01-27',
+      fallbackNights: 4,
+      travelers: 2,
+      maxStops: 1,
+      baselineResponse: baseline,
+      quotaStatus: makeQuotaStatus({ used: 53, weekCeiling: 55, remainingThisWeek: 2 }),
+      fetchImpl: mixedServerCacheFetch,
+      storage,
+      nowMs,
+      todayIso: '2026-12-24',
+    });
+    expect(calls).toBe(4);
+    expect(res.creditsUsed).toBe(2);
+    expect(res.windows.filter((w) => w.status === 'ok')).toHaveLength(5);
+
+    // forceRefresh bypasses both flex cache and per-date cache while still respecting remainingThisWeek=1
+    let forceCalls = 0;
+    const forceFetch: typeof fetch = async (input) => {
+      forceCalls += 1;
+      const parsed = new URL(String(input), 'http://localhost');
+      return new Response(
+        JSON.stringify(
+          makeFlightsResponse({
+            outboundDate: parsed.searchParams.get('outbound_date') ?? '',
+            returnDate: parsed.searchParams.get('return_date') ?? '',
+            cached: false,
+          }),
+        ),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const forcedRes = await runFlexibleFlightScan({
+      originIata: 'SAV',
+      destIata: 'ABE',
+      baseStartDate: '2027-01-23',
+      baseEndDate: '2027-01-27',
+      fallbackNights: 4,
+      travelers: 2,
+      maxStops: 1,
+      baselineResponse: baseline,
+      quotaStatus: makeQuotaStatus({ used: 54, weekCeiling: 55, remainingThisWeek: 1 }),
+      forceRefresh: true,
+      fetchImpl: forceFetch,
+      storage,
+      nowMs: nowMs + 60_000,
+      todayIso: '2026-12-24',
+    });
+    expect(forceCalls).toBe(1);
+    expect(forcedRes.creditsUsed).toBe(1);
+    expect(forcedRes.quotaNotice?.code).toBe('WEEKLY_QUOTA_REACHED');
+
+    // Partial 429 windows saved in live_cache_v3 rehydrate at 0 calls + preserve uncachedWindowCount under exhausted quota
+    const partialStorage = createMemoryStorage();
+    let seq = 0;
+    const partial429Fetch: typeof fetch = async (input) => {
+      seq += 1;
+      const parsed = new URL(String(input), 'http://localhost');
+      const outboundDate = parsed.searchParams.get('outbound_date') ?? '';
+      const returnDate = parsed.searchParams.get('return_date') ?? '';
+      if (seq === 2) {
+        return new Response(
+          JSON.stringify(
+            makeFlightsResponse({
+              outboundDate,
+              returnDate,
+              status: 'quota_reached',
+              code: 'WEEKLY_QUOTA_REACHED',
+              nextUnlockDate: '2027-01-08',
+              itineraries: [],
+            }),
+          ),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify(makeFlightsResponse({ outboundDate, returnDate })),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    await runFlexibleFlightScan({
+      originIata: 'SAV',
+      destIata: 'ABE',
+      baseStartDate: '2027-01-23',
+      baseEndDate: '2027-01-27',
+      fallbackNights: 4,
+      travelers: 2,
+      maxStops: 1,
+      baselineResponse: baseline,
+      fetchImpl: partial429Fetch,
+      storage: partialStorage,
+      nowMs,
+      todayIso: '2026-12-24',
+    });
+
+    // Already-fetched -7d window is retrievable directly from per-date cache for 0-credit Use These Dates handoff
+    expect(
+      getCachedLiveFlights({
+        departureId: 'SAV',
+        arrivalId: 'ABE',
+        outboundDate: '2027-01-16',
+        returnDate: '2027-01-20',
+        adults: 2,
+        stops: 2,
+        maxDurationMinutes: 900,
+        storage: partialStorage,
+        nowMs: nowMs + 5000,
+      })?.status,
+    ).toBe('ok');
+
+    const exhaustedQuota = makeQuotaStatus({
+      used: 55,
+      weekCeiling: 55,
+      remainingThisWeek: 0,
+      quotaReached: true,
+    });
+    const planAfterPartial = estimateFlexibleScanPlan({
+      originIata: 'SAV',
+      destIata: 'ABE',
+      baseStartDate: '2027-01-23',
+      baseEndDate: '2027-01-27',
+      fallbackNights: 4,
+      travelers: 2,
+      maxStops: 1,
+      baselineResponse: baseline,
+      quotaStatus: exhaustedQuota,
+      storage: partialStorage,
+      nowMs: nowMs + 5000,
+      todayIso: '2026-12-24',
+    });
+    expect(planAfterPartial.cachedShiftedWindowCount).toBe(1);
+    expect(planAfterPartial.uncachedWindowCount).toBe(3);
+    expect(planAfterPartial.estimatedCredits).toBe(0);
+    expect(planAfterPartial.quotaExhausted).toBe(true);
+
+    const rehydrated = rehydratePartialFlexibleScan({
+      originIata: 'SAV',
+      destIata: 'ABE',
+      baseStartDate: '2027-01-23',
+      baseEndDate: '2027-01-27',
+      fallbackNights: 4,
+      travelers: 2,
+      maxStops: 1,
+      baselineResponse: baseline,
+      quotaStatus: exhaustedQuota,
+      storage: partialStorage,
+      nowMs: nowMs + 5000,
+      todayIso: '2026-12-24',
+    });
+    expect(rehydrated).not.toBeNull();
+    expect(rehydrated!.creditsUsed).toBe(0);
+    expect(rehydrated!.windows.find((w) => w.offsetDays === -7)?.status).toBe('ok');
+    expect(rehydrated!.windows.find((w) => w.offsetDays === -3)?.status).toBe('quota_reached');
   });
 });

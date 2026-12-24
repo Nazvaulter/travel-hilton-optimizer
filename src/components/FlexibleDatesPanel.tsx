@@ -2,18 +2,26 @@ import { useEffect, useMemo, useState } from 'react';
 import { buildGoogleFlightsUrl } from '../services/deepLinks';
 import {
   estimateFlexibleScanPlan,
+  rehydratePartialFlexibleScan,
   runFlexibleFlightScan,
 } from '../services/flexibleFlightsService';
+import { getCachedLiveFlights } from '../services/liveDataClient';
 import type {
   FlexibleDateWindowResult,
   FlexibleFlightScanResult,
   FlightsApiResponse,
+  LiveFlightItinerary,
   MaxStopsOption,
   SerpQuotaExceededPayload,
   SerpQuotaStatusResponse,
 } from '../types/optimizer';
 import { formatMinutesCompact } from '../utils/airportPairRanker';
-import { formatMaxStopsLabel, normalizeMaxStops } from '../utils/flightStopFilter';
+import {
+  DEFAULT_MAX_DURATION_MINUTES,
+  formatMaxStopsLabel,
+  maxStopsToSerpApiStops,
+  normalizeMaxStops,
+} from '../utils/flightStopFilter';
 import { formatSignedUsd, formatUsd } from '../utils/formatters';
 
 interface FlexibleDatesPanelProps {
@@ -25,6 +33,8 @@ interface FlexibleDatesPanelProps {
   travelers: 1 | 2;
   maxStops?: MaxStopsOption;
   baselineFlightsData: FlightsApiResponse | null;
+  liveScanResult?: FlexibleFlightScanResult | null;
+  onScanResultChange?: (result: FlexibleFlightScanResult | null) => void;
   quotaStatus: SerpQuotaStatusResponse | null;
   quotaNotice: SerpQuotaExceededPayload | null;
   hasCachedHotels: boolean;
@@ -34,6 +44,8 @@ interface FlexibleDatesPanelProps {
     nights: number;
     originIata: string;
     destIata: string;
+    bestItinerary: LiveFlightItinerary | null;
+    cachedFlightsResponse: FlightsApiResponse | null;
   }) => void;
   onQuotaExceeded: (payload: SerpQuotaExceededPayload) => void;
   onSyncQuota: (forceRefresh?: boolean) => Promise<void>;
@@ -92,8 +104,8 @@ function formatPriceInsightsText(
   return { levelText, levelClass, rangeText };
 }
 
-function formatCreditCount(count: number): string {
-  return `${count} ${count === 1 ? 'credit' : 'credits'}`;
+function formatSearchCount(count: number): string {
+  return `${count} ${count === 1 ? 'live search' : 'live searches'}`;
 }
 
 export function FlexibleDatesPanel({
@@ -105,6 +117,8 @@ export function FlexibleDatesPanel({
   travelers,
   maxStops,
   baselineFlightsData,
+  liveScanResult: controlledScanResult,
+  onScanResultChange,
   quotaStatus,
   quotaNotice,
   hasCachedHotels,
@@ -114,11 +128,22 @@ export function FlexibleDatesPanel({
 }: FlexibleDatesPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
-  const [liveScanResult, setLiveScanResult] = useState<FlexibleFlightScanResult | null>(null);
+  const [uncontrolledScanResult, setUncontrolledScanResult] =
+    useState<FlexibleFlightScanResult | null>(null);
   const [appliedNote, setAppliedNote] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
     () => typeof navigator !== 'undefined' && navigator.onLine === false,
   );
+
+  const liveScanResult =
+    onScanResultChange !== undefined ? (controlledScanResult ?? null) : uncontrolledScanResult;
+  const setLiveScanResult = (next: FlexibleFlightScanResult | null) => {
+    if (onScanResultChange) {
+      onScanResultChange(next);
+    } else {
+      setUncontrolledScanResult(next);
+    }
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -161,13 +186,73 @@ export function FlexibleDatesPanel({
     ],
   );
 
-  // Active scan result matches the current cacheKey (either freshly scanned or read from localStorage)
+  // Rehydrate any already-cached partial windows (e.g., after a mid-scan 429 or tab switch) at 0 calls
+  const rehydratedPartialScan = useMemo(() => {
+    if (plan.cachedScan || plan.cachedShiftedWindowCount === 0) return null;
+    return rehydratePartialFlexibleScan({
+      originIata,
+      destIata,
+      baseStartDate: startDate,
+      baseEndDate: endDate,
+      fallbackNights: nights,
+      travelers,
+      maxStops: safeMaxStops,
+      baselineResponse: baselineFlightsData,
+      quotaStatus,
+    });
+  }, [
+    plan.cachedScan,
+    plan.cachedShiftedWindowCount,
+    originIata,
+    destIata,
+    startDate,
+    endDate,
+    nights,
+    travelers,
+    safeMaxStops,
+    baselineFlightsData,
+    quotaStatus,
+  ]);
+
+  // Keep scan visible after "Use These Dates" if active dates match one of the scanned windows
+  const liveScanMatchesActiveDates = useMemo(() => {
+    if (!liveScanResult) return false;
+    if (liveScanResult.cacheKey === plan.cacheKey) return true;
+    const sameRouteAndFilters =
+      liveScanResult.originIata === plan.originIata &&
+      liveScanResult.destIata === plan.destIata &&
+      liveScanResult.tripLengthDays === plan.tripLengthDays &&
+      liveScanResult.travelers === plan.travelers &&
+      liveScanResult.maxStops === plan.maxStops;
+    if (!sameRouteAndFilters) return false;
+    return liveScanResult.windows.some(
+      (w) => w.outboundDate === startDate && w.returnDate === endDate,
+    );
+  }, [
+    liveScanResult,
+    plan.cacheKey,
+    plan.originIata,
+    plan.destIata,
+    plan.tripLengthDays,
+    plan.travelers,
+    plan.maxStops,
+    startDate,
+    endDate,
+  ]);
+
   const displayedScan: FlexibleFlightScanResult | null = useMemo(() => {
-    if (liveScanResult && liveScanResult.cacheKey === plan.cacheKey) {
+    if (liveScanResult && liveScanMatchesActiveDates) {
       return liveScanResult;
     }
-    return plan.cachedScan;
-  }, [liveScanResult, plan.cacheKey, plan.cachedScan]);
+    if (plan.cachedScan) {
+      return plan.cachedScan;
+    }
+    return rehydratedPartialScan;
+  }, [liveScanResult, liveScanMatchesActiveDates, plan.cachedScan, rehydratedPartialScan]);
+
+  const isShiftedFromScanCenter = Boolean(
+    displayedScan && displayedScan.cacheKey !== plan.cacheKey,
+  );
 
   const baselineFareTotalUsd = useMemo(() => {
     const baselineWin = displayedScan?.windows.find((w) => w.offsetDays === 0);
@@ -208,26 +293,57 @@ export function FlexibleDatesPanel({
   };
 
   const handleApplyWindow = (win: FlexibleDateWindowResult) => {
+    const activeOrigin = displayedScan?.originIata || plan.originIata;
+    const activeDest = displayedScan?.destIata || plan.destIata;
+    const serpStops = maxStopsToSerpApiStops(safeMaxStops);
+
+    const cachedFlightsResponse =
+      win.offsetDays === 0 &&
+      baselineFlightsData?.status === 'ok' &&
+      baselineFlightsData.outboundDate === win.outboundDate &&
+      baselineFlightsData.returnDate === win.returnDate
+        ? baselineFlightsData
+        : getCachedLiveFlights({
+            departureId: activeOrigin,
+            arrivalId: activeDest,
+            outboundDate: win.outboundDate,
+            returnDate: win.returnDate,
+            adults: travelers,
+            travelClass: 1,
+            stops: serpStops,
+            maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+          });
+
     onUseDates({
       startDate: win.outboundDate,
       endDate: win.returnDate,
       nights: win.tripLengthDays,
-      originIata: plan.originIata,
-      destIata: plan.destIata,
+      originIata: activeOrigin,
+      destIata: activeDest,
+      bestItinerary: win.bestItinerary,
+      cachedFlightsResponse,
     });
+
+    const carriedFlightNote =
+      cachedFlightsResponse || win.bestItinerary
+        ? 'Selected flight quote applied (0 extra live searches).'
+        : 'Trip dates updated (0 extra live searches).';
     const refreshScope = hasCachedHotels
-      ? 'Cached hotel rates and prior-date multi-airport quotes may need a refresh.'
-      : 'Cached quotes from prior dates (including hotel rates when checked) may need a refresh.';
+      ? 'Cached hotel rates still reflect your prior dates until you check hotels again.'
+      : 'Check Hilton rates on Tab 3 if you want live hotel pricing for the new dates.';
     setAppliedNote(
-      `Trip dates updated to ${win.outboundDate} - ${win.returnDate} (${win.tripLengthDays} nights). ${refreshScope}`,
+      `Trip dates updated to ${win.outboundDate} – ${win.returnDate} (${win.tripLengthDays} nights). ${carriedFlightNote} ${refreshScope}`,
     );
   };
+
+  const needsLiveCalls = !plan.cachedScan && plan.uncachedWindowCount > 0;
+  const hasCachedShifted = plan.cachedShiftedWindowCount > 0;
 
   const primaryScanDisabled =
     !hasAirportPair ||
     isScanning ||
-    (isOffline && plan.estimatedCredits > 0) ||
-    (plan.quotaExhausted && plan.estimatedCredits > 0);
+    (isOffline && needsLiveCalls && !hasCachedShifted) ||
+    (plan.quotaExhausted && needsLiveCalls && !hasCachedShifted);
 
   const rescanDisabled =
     !hasAirportPair ||
@@ -236,15 +352,37 @@ export function FlexibleDatesPanel({
     plan.quotaExhausted ||
     plan.forcedRescanCredits <= 0;
 
+  const recenterDisabled =
+    !hasAirportPair ||
+    isScanning ||
+    (isOffline && needsLiveCalls) ||
+    (plan.quotaExhausted && needsLiveCalls);
+
+  const primaryScanLabel = isScanning
+    ? 'Scanning dates...'
+    : plan.quotaExhausted && needsLiveCalls
+      ? hasCachedShifted
+        ? 'Show Cached Windows (0 searches)'
+        : 'Weekly quota reached'
+      : isOffline && needsLiveCalls
+        ? hasCachedShifted
+          ? 'Show Cached Windows (0 searches)'
+          : 'Offline — scan paused'
+        : `Scan Flexible Dates (${formatSearchCount(plan.estimatedCredits)})`;
+
   const summaryCaption = !hasAirportPair
     ? 'Select origin and destination airports'
     : displayedScan
-      ? `${plan.originIata} -> ${plan.destIata} · ${plan.tripLengthDays}n · ${
-          displayedScan.fromCache ? 'Cached (0 credits)' : 'Live scan loaded'
+      ? `${plan.originIata} → ${plan.destIata} · ${plan.tripLengthDays}n · ${
+          displayedScan.fromCache ? 'Cached (0 searches)' : 'Live scan loaded'
         }`
-      : `${plan.originIata} -> ${plan.destIata} · ${plan.tripLengthDays}n · ${formatCreditCount(
-          plan.estimatedCredits,
-        )} on scan`;
+      : plan.quotaExhausted && needsLiveCalls
+        ? `${plan.originIata} → ${plan.destIata} · ${plan.tripLengthDays}n · ${
+            hasCachedShifted ? 'Cached partial results · weekly quota reached' : 'Weekly quota reached'
+          }`
+        : `${plan.originIata} → ${plan.destIata} · ${plan.tripLengthDays}n · ${formatSearchCount(
+            plan.estimatedCredits,
+          )} on scan`;
 
   return (
     <div className="flex-dates-wrap" id="flexible-dates-section">
@@ -267,7 +405,7 @@ export function FlexibleDatesPanel({
           <div className="flex-dates-header">
             <div className="flex-dates-intro">
               <span className="pair-ranker-eyebrow">
-                Nearby Round-Trip Windows ({plan.originIata || '---'} -&gt;{' '}
+                Nearby Round-Trip Windows ({plan.originIata || '---'} →{' '}
                 {plan.destIata || '---'})
               </span>
               <p className="flex-dates-desc tabular-nums">
@@ -287,9 +425,21 @@ export function FlexibleDatesPanel({
                   disabled={primaryScanDisabled}
                   onClick={() => void handleScan(false)}
                 >
+                  {primaryScanLabel}
+                </button>
+              ) : isShiftedFromScanCenter ? (
+                <button
+                  id="btn-recenter-flexible-dates"
+                  type="button"
+                  className="btn btn-primary flex-scan-btn tabular-nums"
+                  disabled={recenterDisabled}
+                  onClick={() => void handleScan(false)}
+                >
                   {isScanning
                     ? 'Scanning dates...'
-                    : `Scan Flexible Dates (${formatCreditCount(plan.estimatedCredits)})`}
+                    : plan.quotaExhausted && needsLiveCalls
+                      ? 'Weekly quota reached'
+                      : `Re-center ±1 Week (${formatSearchCount(plan.estimatedCredits)})`}
                 </button>
               ) : (
                 <button
@@ -301,7 +451,9 @@ export function FlexibleDatesPanel({
                 >
                   {isScanning
                     ? 'Scanning dates...'
-                    : `Re-scan Flexible Dates (${formatCreditCount(plan.forcedRescanCredits)})`}
+                    : plan.quotaExhausted
+                      ? 'Weekly quota reached'
+                      : `Re-scan Flexible Dates (${formatSearchCount(plan.forcedRescanCredits)})`}
                 </button>
               )}
 
@@ -309,12 +461,16 @@ export function FlexibleDatesPanel({
                 {displayedScan
                   ? `Last checked ${formatCheckedTimestamp(displayedScan.checkedAt)} · ${
                       displayedScan.fromCache
-                        ? 'Cached (0 credits)'
-                        : `Live (${formatCreditCount(displayedScan.creditsUsed)} used)`
+                        ? 'Cached (0 searches)'
+                        : `Live (${formatSearchCount(displayedScan.creditsUsed)} used)`
                     }`
-                  : plan.remainingThisWeek !== null
-                    ? `Estimated cost: ${formatCreditCount(plan.estimatedCredits)} · Weekly quota left: ${plan.remainingThisWeek}`
-                    : `Estimated cost: ${formatCreditCount(plan.estimatedCredits)} (capped at ${plan.activeCandidates.length} windows)`}
+                  : plan.quotaExhausted && needsLiveCalls
+                    ? `Weekly search limit reached (${plan.uncachedWindowCount} uncached ${
+                        plan.uncachedWindowCount === 1 ? 'window' : 'windows'
+                      } unavailable)`
+                    : plan.remainingThisWeek !== null
+                      ? `Estimated cost: ${formatSearchCount(plan.estimatedCredits)} · Weekly searches left: ${plan.remainingThisWeek}`
+                      : `Estimated cost: ${formatSearchCount(plan.estimatedCredits)} (capped at ${plan.activeCandidates.length} windows)`}
               </span>
             </div>
           </div>
@@ -323,16 +479,16 @@ export function FlexibleDatesPanel({
             <div className="field-hint">
               {plan.skippedPastCount} earlier window
               {plan.skippedPastCount === 1 ? ' falls' : 's fall'} in the past and{' '}
-              {plan.skippedPastCount === 1 ? 'is' : 'are'} omitted to save credits.
+              {plan.skippedPastCount === 1 ? 'is' : 'are'} omitted to save live searches.
             </div>
           ) : null}
 
-          {plan.cappedByQuota && !displayedScan ? (
+          {plan.cappedByQuota && !displayedScan && !plan.quotaExhausted ? (
             <div className="editorial-note">
-              Weekly SerpApi quota has {plan.remainingThisWeek} credit
-              {plan.remainingThisWeek === 1 ? '' : 's'} remaining. Scanning now will check up to{' '}
-              {plan.estimatedCredits} uncached window{plan.estimatedCredits === 1 ? '' : 's'} and
-              skip the rest.
+              Weekly search limit has {plan.remainingThisWeek}{' '}
+              {plan.remainingThisWeek === 1 ? 'live search' : 'live searches'} remaining. Scanning
+              now will check up to {plan.estimatedCredits} uncached window
+              {plan.estimatedCredits === 1 ? '' : 's'} and skip the rest.
             </div>
           ) : null}
 
@@ -345,7 +501,7 @@ export function FlexibleDatesPanel({
 
           {activeQuotaNotice && (plan.quotaExhausted || displayedScan?.quotaNotice) ? (
             <div className="editorial-note champagne" id="flex-quota-note">
-              <strong>Weekly SerpApi quota reached.</strong>{' '}
+              <strong>Weekly live search limit reached.</strong>{' '}
               {activeQuotaNotice.message ||
                 `Used ${activeQuotaNotice.used}/${activeQuotaNotice.weekCeiling} this week. Next allotment unlocks ${activeQuotaNotice.nextUnlockDate}.`}{' '}
               You can still open any date window directly on Google Flights below.
@@ -370,8 +526,8 @@ export function FlexibleDatesPanel({
                 const isActiveTripDates =
                   win.outboundDate === startDate &&
                   win.returnDate === endDate &&
-                  plan.originIata === originIata &&
-                  plan.destIata === destIata;
+                  displayedScan.originIata === plan.originIata &&
+                  displayedScan.destIata === plan.destIata;
 
                 const deltaUsd =
                   win.offsetDays !== 0 &&
@@ -383,8 +539,8 @@ export function FlexibleDatesPanel({
                 const insightsInfo = formatPriceInsightsText(win.priceInsights);
 
                 const googleFlightsHref = buildGoogleFlightsUrl({
-                  originIata: plan.originIata,
-                  destIata: plan.destIata,
+                  originIata: displayedScan.originIata,
+                  destIata: displayedScan.destIata,
                   startDate: win.outboundDate,
                   endDate: win.returnDate,
                   nights: win.tripLengthDays,
@@ -400,6 +556,13 @@ export function FlexibleDatesPanel({
                       }`
                     : win.message || 'No matching flights';
 
+                const sourceLabel =
+                  win.source === 'baseline'
+                    ? `Current quote · ${formatCheckedTimestamp(win.fetchedAt)}`
+                    : win.source === 'cached'
+                      ? `Cached · ${formatCheckedTimestamp(win.fetchedAt)}`
+                      : `Live · ${formatCheckedTimestamp(win.fetchedAt)}`;
+
                 return (
                   <div
                     key={`${win.outboundDate}_${win.returnDate}`}
@@ -412,13 +575,7 @@ export function FlexibleDatesPanel({
                           {formatDateRangeShort(win.outboundDate, win.returnDate)}
                         </strong>
                         <span className="flex-offset-tag tabular-nums">{win.label}</span>
-                        <span className="flex-source-tag">
-                          {win.source === 'baseline'
-                            ? 'Baseline'
-                            : win.source === 'cached'
-                              ? 'Cached'
-                              : 'Live'}
-                        </span>
+                        <span className="flex-source-tag tabular-nums">{sourceLabel}</span>
                       </div>
 
                       <div className="flex-window-iso tabular-nums">

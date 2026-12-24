@@ -9,14 +9,14 @@
 
   --ink-primary: #121212;
   --ink-secondary: #595959;
-  --ink-muted: #737373;
+  --ink-muted: #666666;
 
   --hilton-navy: #104c97;
   --hilton-navy-hover: #0b356b;
   --hilton-navy-tint: #f3f6fb;
 
   --accent-savings: #1e5631;
-  --accent-champagne: #8c734b;
+  --accent-champagne: #7c633b;
   --accent-danger: #9f2920;
 
   --rule-hairline: #e5e5e2;
@@ -685,7 +685,14 @@ select {
   background-color: var(--rule-hairline);
   cursor: pointer;
   padding: 0;
+  touch-action: manipulation;
   transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.switch-btn::before {
+  content: '';
+  position: absolute;
+  inset: -11px -6px;
 }
 
 .switch-btn.on {
@@ -2170,9 +2177,35 @@ select {
     line-height: 1.15;
   }
   .matrix-choose-btn {
-    min-height: 36px;
-    padding: 0.3rem 0.45rem;
-    font-size: 0.72rem;
+    min-height: 44px;
+    padding: 0.35rem 0.5rem;
+    font-size: 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .pair-check-btn {
+    min-height: 44px;
+    padding: 0.45rem 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .btn-sm {
+    min-height: 44px;
+    padding: 0.45rem 0.8rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .btn-link,
+  .pair-track-link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
     touch-action: manipulation;
   }
   .desktop-only-label {

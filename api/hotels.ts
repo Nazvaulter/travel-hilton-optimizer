@@ -253,7 +253,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const checkOutDate = q.get('check_out_date') ?? '';
   const adults: 1 | 2 = Number(q.get('adults')) === 1 ? 1 : 2;
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
-  const allowReserve = q.get('allow_reserve') === '1' || q.get('allow_reserve') === 'true';
 
   const result = await queryHotelsProxy({
     destination,
@@ -261,7 +260,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     checkOutDate,
     adults,
     refresh,
-    allowReserve,
   });
 
   const statusCode =

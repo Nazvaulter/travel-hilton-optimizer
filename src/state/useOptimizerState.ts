@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { getHiltonBrandById } from '../constants/hilton2026';
 import {
   createDefaultOptimizerState,
-  formatIsoDateUtc,
+  formatIsoDateLocal,
   getDefaultTripDates,
 } from '../constants/presets';
 import { getAirlineFeeProfile } from '../data/airlineFees';
@@ -59,12 +59,14 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
   };
 
   // Auto-roll stale past dates (e.g. from older localStorage snapshots) to today + 30 days
-  const todayIso = formatIsoDateUtc(new Date());
+  const todayIso = formatIsoDateLocal(new Date());
+  let datesRolledForward = false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(mergedTrip.startDate) || mergedTrip.startDate < todayIso) {
     const rolled = getDefaultTripDates(new Date(), mergedTrip.nights);
     mergedTrip.startDate = rolled.startDate;
     mergedTrip.endDate = rolled.endDate;
     mergedTrip.quartersSpanned = rolled.quartersSpanned;
+    datesRolledForward = true;
   }
 
   const activeMaxStops = normalizeMaxStops(mergedTrip.maxStops);
@@ -73,6 +75,15 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     ...defaults.flyBudget,
     ...(candidate.flyBudget ?? {}),
   };
+  if (datesRolledForward && mergedFlyBudget.fareSource === 'live_serpapi') {
+    mergedFlyBudget = {
+      ...mergedFlyBudget,
+      fareSource: 'manual',
+      selectedItineraryId: null,
+      priceInsightLevel: null,
+      slotNotice: null,
+    };
+  }
   if (
     evaluateFlightSlotCap(mergedFlyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
   ) {
@@ -98,6 +109,14 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     ...defaults.flyStandard,
     ...(candidate.flyStandard ?? {}),
   };
+  if (datesRolledForward && mergedFlyStandard.fareSource === 'live_serpapi') {
+    mergedFlyStandard = {
+      ...mergedFlyStandard,
+      fareSource: 'manual',
+      selectedItineraryId: null,
+      priceInsightLevel: null,
+    };
+  }
   if (
     evaluateFlightSlotCap(mergedFlyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
   ) {
@@ -118,6 +137,17 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     };
   }
 
+  let mergedHilton: HiltonStayInputs = {
+    ...defaults.hilton,
+    ...(candidate.hilton ?? {}),
+  };
+  if (datesRolledForward && mergedHilton.rateSource === 'live_serpapi') {
+    mergedHilton = {
+      ...mergedHilton,
+      rateSource: 'manual',
+    };
+  }
+
   return {
     version: 2,
     chosenMode: chosen,
@@ -127,7 +157,7 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     drive: { ...defaults.drive, ...(candidate.drive ?? {}) },
     flyBudget: mergedFlyBudget,
     flyStandard: mergedFlyStandard,
-    hilton: { ...defaults.hilton, ...(candidate.hilton ?? {}) },
+    hilton: mergedHilton,
     ytd: { ...defaults.ytd, ...(candidate.ytd ?? {}) },
   };
 }

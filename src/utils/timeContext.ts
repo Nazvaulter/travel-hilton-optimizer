@@ -47,6 +47,12 @@ export function formatEightHourDrivingDays(hoursGap: number): string {
   return Number.isInteger(halfDaySteps) ? String(halfDaySteps) : halfDaySteps.toFixed(1);
 }
 
+function formatRoadDaysClause(hoursGap: number, adjective: 'fewer' | 'extra'): string {
+  const steps = formatEightHourDrivingDays(hoursGap);
+  const unit = steps === '1' ? 'day' : 'days';
+  return `~${steps} ${adjective} 8-hr ${unit} on the road`;
+}
+
 export function formatCompactTradeoffLabel(
   col: TravelModeResult,
   lowestNetCol: TravelModeResult,
@@ -67,7 +73,7 @@ export function formatCompactTradeoffLabel(
   const hoursSaved = lowestNetCol.totalTravelHours - col.totalTravelHours;
 
   if (hoursSaved > 0.05) {
-    if (costDelta <= 0.5) return 'Cheaper & faster';
+    if (costDelta <= 0.5) return 'Same cost · faster';
     const perHour = Math.round(costDelta / hoursSaved);
     return `+${formatUsd(perHour, 0)}/hr to save ${hoursSaved.toFixed(1)}h`;
   }
@@ -107,9 +113,7 @@ export function buildTimeTradeoffRow(
       const hoursFaster = driveCol.totalTravelHours - col.totalTravelHours;
       const hoursPhrase = hoursFaster >= 8 ? `~${Math.round(hoursFaster)} hrs` : formatHours(hoursFaster);
       const daysPart =
-        hoursFaster >= 8
-          ? ` (~${formatEightHourDrivingDays(hoursFaster)} fewer 8-hr days on the road)`
-          : '';
+        hoursFaster >= 8 ? ` (${formatRoadDaysClause(hoursFaster, 'fewer')})` : '';
       plainEnglishTradeoff = `Cheaper and ${hoursPhrase} faster than driving${daysPart}`;
     } else {
       plainEnglishTradeoff = `Lowest net-cost baseline (${formatUsd(col.netEffectiveCostUsd)} net)`;
@@ -123,8 +127,8 @@ export function buildTimeTradeoffRow(
         hoursSaved >= 8 ? `~${Math.round(hoursSaved)} hrs` : formatHours(hoursSaved);
       const perHour = Math.round(costDelta / hoursSaved);
       const daysPart =
-        hoursSaved >= 8
-          ? `; ~${formatEightHourDrivingDays(hoursSaved)} fewer 8-hr days on the road`
+        hoursSaved >= 8 && lowestNetCol.mode === 'drive' && col.mode !== 'drive'
+          ? `; ${formatRoadDaysClause(hoursSaved, 'fewer')}`
           : '';
       plainEnglishTradeoff =
         costDelta > 0.5
@@ -135,8 +139,8 @@ export function buildTimeTradeoffRow(
       const extraPhrase =
         extraHours >= 8 ? `~${Math.round(extraHours)} hrs` : formatHours(extraHours);
       const daysPart =
-        extraHours >= 8
-          ? ` (~${formatEightHourDrivingDays(extraHours)} extra 8-hr days on the road)`
+        extraHours >= 8 && col.mode === 'drive'
+          ? ` (${formatRoadDaysClause(extraHours, 'extra')})`
           : '';
       plainEnglishTradeoff =
         costDelta > 0.5

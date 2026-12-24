@@ -1,4 +1,4 @@
-import { formatIsoDateUtc } from '../constants/presets';
+import { formatIsoDateLocal, formatIsoDateUtc } from '../constants/presets';
 import type {
   FlexibleDateWindowResult,
   FlexibleFlightScanResult,
@@ -29,6 +29,7 @@ export const FLEXIBLE_SCAN_OFFSETS = [-7, -3, 0, 3, 7] as const;
 export const MAX_FLEXIBLE_SCAN_CREDITS = 5;
 export const FLEXIBLE_CACHE_PREFIX = 'hilton_optimizer_flex_flights_v1:';
 export const FLEXIBLE_CACHE_TTL_MS = CLIENT_CACHE_TTL_MS;
+export const MAX_FLEXIBLE_CACHE_ENTRIES = 12;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -55,6 +56,7 @@ export interface FlexibleScanPlan {
   activeCandidates: FlexibleWindowCandidate[];
   skippedPastCount: number;
   cachedScan: FlexibleFlightScanResult | null;
+  cachedShiftedWindowCount: number;
   uncachedWindowCount: number;
   estimatedCredits: number;
   forcedRescanCredits: number;
@@ -133,7 +135,7 @@ export function buildFlexibleDateWindows(params: {
     params.fallbackNights,
   );
   const tripLengthDays = computeTripLengthDays(arrivalDate, departureDate, params.fallbackNights);
-  const todayIso = params.todayIso ?? formatIsoDateUtc(new Date());
+  const todayIso = params.todayIso ?? formatIsoDateLocal(new Date());
   const rawOffsets = params.offsets ?? FLEXIBLE_SCAN_OFFSETS;
   const uniqueOffsets = Array.from(new Set(rawOffsets.map((o) => Math.round(o)))).slice(
     0,
@@ -335,6 +337,58 @@ export function readFlexibleScanCache(params: {
   }
 }
 
+export function pruneFlexibleScanCache(
+  storage?: Storage,
+  nowMs = Date.now(),
+  maxEntries = MAX_FLEXIBLE_CACHE_ENTRIES,
+): void {
+  try {
+    const store = resolveStorage(storage);
+    if (!store) return;
+    const validEntries: Array<{ key: string; savedAt: number }> = [];
+    const keysToDelete: string[] = [];
+
+    for (let i = 0; i < store.length; i += 1) {
+      const k = store.key(i);
+      if (!k || !k.startsWith(FLEXIBLE_CACHE_PREFIX)) continue;
+      const raw = store.getItem(k);
+      if (!raw) {
+        keysToDelete.push(k);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(raw) as Partial<StoredFlexibleScanEntry>;
+        if (
+          typeof parsed.savedAt !== 'number' ||
+          nowMs - parsed.savedAt >= FLEXIBLE_CACHE_TTL_MS ||
+          !parsed.data ||
+          !Array.isArray(parsed.data.windows)
+        ) {
+          keysToDelete.push(k);
+        } else {
+          validEntries.push({ key: k, savedAt: parsed.savedAt });
+        }
+      } catch {
+        keysToDelete.push(k);
+      }
+    }
+
+    for (const k of keysToDelete) {
+      store.removeItem(k);
+    }
+
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => a.savedAt - b.savedAt);
+      const excess = validEntries.length - maxEntries;
+      for (let i = 0; i < excess; i += 1) {
+        store.removeItem(validEntries[i].key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function writeFlexibleScanCache(
   result: FlexibleFlightScanResult,
   storage?: Storage,
@@ -342,10 +396,12 @@ export function writeFlexibleScanCache(
 ): void {
   try {
     const store = resolveStorage(storage);
-    store?.setItem(
+    if (!store) return;
+    store.setItem(
       `${FLEXIBLE_CACHE_PREFIX}${result.cacheKey}`,
       JSON.stringify({ savedAt: nowMs, data: result }),
     );
+    pruneFlexibleScanCache(store, nowMs, MAX_FLEXIBLE_CACHE_ENTRIES);
   } catch {
     // ignore storage quota errors
   }
@@ -370,7 +426,7 @@ export function clearFlexibleScanCache(storage?: Storage): void {
   }
 }
 
-function matchesBaselineResponse(params: {
+export function matchesBaselineResponse(params: {
   baselineResponse?: FlightsApiResponse | null;
   originIata: string;
   destIata: string;
@@ -387,14 +443,16 @@ function matchesBaselineResponse(params: {
     resp.arrivalId.trim().toUpperCase() !== params.destIata.trim().toUpperCase() ||
     resp.outboundDate !== params.outboundDate ||
     resp.returnDate !== params.returnDate ||
-    resp.adults !== params.travelers
+    resp.adults !== params.travelers ||
+    (resp.travelClass ?? 1) !== 1 ||
+    typeof resp.maxDurationMinutes !== 'number' ||
+    normalizeMaxDurationMinutes(resp.maxDurationMinutes) !== params.maxDurationMinutes
   ) {
     return null;
   }
-  const requiredStops = maxStopsToSerpApiStops(params.maxStops);
   const respStops = resp.stops ?? 2;
-  if (params.maxStops === 2 && respStops < 3) return null;
-  if (params.maxStops === 1 && respStops < 2) return null;
+  if (params.maxStops === 2 && respStops !== 3) return null;
+  if (params.maxStops === 1 && respStops !== 2) return null;
   if (
     params.maxStops === 0 &&
     respStops !== 1 &&
@@ -402,7 +460,6 @@ function matchesBaselineResponse(params: {
   ) {
     return null;
   }
-  if (requiredStops === 1 && respStops === 1) return resp;
   return resp;
 }
 
@@ -579,6 +636,7 @@ export function estimateFlexibleScanPlan(params: {
       : null;
 
   let uncachedWindowCount = 0;
+  let cachedShiftedWindowCount = 0;
   let forcedRescanCredits = 0;
 
   for (const candidate of activeCandidates) {
@@ -600,6 +658,9 @@ export function estimateFlexibleScanPlan(params: {
     }
 
     if (cachedScan) {
+      if (candidate.offsetDays !== 0) {
+        cachedShiftedWindowCount += 1;
+      }
       continue;
     }
 
@@ -619,7 +680,11 @@ export function estimateFlexibleScanPlan(params: {
       storage: params.storage,
       nowMs,
     });
-    if (!perDateCached) {
+    if (perDateCached) {
+      if (candidate.offsetDays !== 0) {
+        cachedShiftedWindowCount += 1;
+      }
+    } else {
       uncachedWindowCount += 1;
     }
   }
@@ -659,6 +724,7 @@ export function estimateFlexibleScanPlan(params: {
     activeCandidates,
     skippedPastCount,
     cachedScan,
+    cachedShiftedWindowCount,
     uncachedWindowCount: rawEstimated,
     estimatedCredits,
     forcedRescanCredits:
@@ -681,6 +747,153 @@ function extractQuotaPayload(resp: FlightsApiResponse): SerpQuotaExceededPayload
     monthlyLimit: resp.monthlyLimit ?? 250,
     nextUnlockDate: resp.nextUnlockDate ?? '',
     message: resp.message,
+  };
+}
+
+/**
+ * Rehydrates already-cached per-date shifted windows (e.g., after a mid-scan 429 or tab switch)
+ * with strictly 0 network calls, without marking an incomplete scan as cached in flex_flights_v1.
+ */
+export function rehydratePartialFlexibleScan(params: {
+  originIata: string;
+  destIata: string;
+  baseStartDate: string;
+  baseEndDate: string;
+  fallbackNights: number;
+  travelers: 1 | 2;
+  maxStops?: MaxStopsOption;
+  maxDurationMinutes?: number;
+  baselineResponse?: FlightsApiResponse | null;
+  quotaStatus?: SerpQuotaStatusResponse | null;
+  storage?: Storage;
+  nowMs?: number;
+  todayIso?: string;
+  offsets?: readonly number[];
+}): FlexibleFlightScanResult | null {
+  const nowMs = params.nowMs ?? Date.now();
+  const plan = estimateFlexibleScanPlan(params);
+  if (plan.cachedScan) return plan.cachedScan;
+  if (!plan.originIata || !plan.destIata || plan.cachedShiftedWindowCount === 0) {
+    return null;
+  }
+
+  const serpStops = maxStopsToSerpApiStops(plan.maxStops);
+  const windows: FlexibleDateWindowResult[] = [];
+  let latestFetchedAt = new Date(nowMs).toISOString();
+  let latestMs = 0;
+
+  for (const candidate of plan.activeCandidates) {
+    if (candidate.offsetDays === 0) {
+      const matchedBaseline = matchesBaselineResponse({
+        baselineResponse: params.baselineResponse,
+        originIata: plan.originIata,
+        destIata: plan.destIata,
+        outboundDate: candidate.outboundDate,
+        returnDate: candidate.returnDate,
+        travelers: plan.travelers,
+        maxStops: plan.maxStops,
+        maxDurationMinutes: plan.maxDurationMinutes,
+      });
+      if (matchedBaseline) {
+        const ts = Date.parse(matchedBaseline.fetchedAt);
+        if (!Number.isNaN(ts) && ts > latestMs) {
+          latestMs = ts;
+          latestFetchedAt = matchedBaseline.fetchedAt;
+        }
+        windows.push(
+          windowResultFromFlightsResponse({
+            candidate,
+            resp: matchedBaseline,
+            maxStops: plan.maxStops,
+            maxDurationMinutes: plan.maxDurationMinutes,
+            source: 'baseline',
+          }),
+        );
+        continue;
+      }
+    }
+
+    const perDateCached = getCachedLiveFlights({
+      departureId: plan.originIata,
+      arrivalId: plan.destIata,
+      outboundDate: candidate.outboundDate,
+      returnDate: candidate.returnDate,
+      adults: plan.travelers,
+      travelClass: 1,
+      stops: serpStops,
+      maxDurationMinutes: plan.maxDurationMinutes,
+      storage: params.storage,
+      nowMs,
+    });
+
+    if (perDateCached) {
+      const ts = Date.parse(perDateCached.fetchedAt);
+      if (!Number.isNaN(ts) && ts > latestMs) {
+        latestMs = ts;
+        latestFetchedAt = perDateCached.fetchedAt;
+      }
+      windows.push(
+        windowResultFromFlightsResponse({
+          candidate,
+          resp: perDateCached,
+          maxStops: plan.maxStops,
+          maxDurationMinutes: plan.maxDurationMinutes,
+          source: 'cached',
+        }),
+      );
+    } else {
+      windows.push({
+        offsetDays: candidate.offsetDays,
+        label: candidate.label,
+        outboundDate: candidate.outboundDate,
+        returnDate: candidate.returnDate,
+        tripLengthDays: candidate.tripLengthDays,
+        status: plan.quotaExhausted ? 'quota_reached' : 'empty',
+        source: 'cached',
+        fetchedAt: latestFetchedAt,
+        bestItinerary: null,
+        estimatedTotalFareUsd: null,
+        estimatedFarePerPersonUsd: null,
+        stopsLabel: null,
+        oneWayDurationMinutes: null,
+        airlineName: null,
+        priceInsights: null,
+        message: plan.quotaExhausted
+          ? 'Not fetched yet — weekly search limit reached.'
+          : 'Not fetched yet — scan again to load this window.',
+      });
+    }
+  }
+
+  return {
+    cacheKey: plan.cacheKey,
+    originIata: plan.originIata,
+    destIata: plan.destIata,
+    baseStartDate: plan.baseStartDate,
+    baseEndDate: plan.baseEndDate,
+    tripLengthDays: plan.tripLengthDays,
+    travelers: plan.travelers,
+    maxStops: plan.maxStops,
+    maxDurationMinutes: plan.maxDurationMinutes,
+    checkedAt: latestFetchedAt,
+    fromCache: true,
+    creditsUsed: 0,
+    windows,
+    quotaNotice: plan.quotaExhausted && params.quotaStatus?.status === 'ok'
+      ? {
+          code: 'WEEKLY_QUOTA_REACHED',
+          week: params.quotaStatus.week,
+          used: params.quotaStatus.used,
+          weekCeiling: params.quotaStatus.weekCeiling,
+          monthlyUsed: params.quotaStatus.monthlyUsed,
+          monthlyLimit: params.quotaStatus.monthlyLimit,
+          nextUnlockDate: params.quotaStatus.nextUnlockDate,
+          message: `Weekly live search limit reached (${params.quotaStatus.used}/${params.quotaStatus.weekCeiling}). Next allotment unlocks ${params.quotaStatus.nextUnlockDate}.`,
+        }
+      : null,
+    statusMessage: `Showing ${plan.cachedShiftedWindowCount} previously cached nearby ${
+      plan.cachedShiftedWindowCount === 1 ? 'window' : 'windows'
+    }. Remaining windows have not been fetched yet.`,
   };
 }
 
@@ -753,7 +966,8 @@ export async function runFlexibleFlightScan(params: {
   const serpStops = maxStopsToSerpApiStops(plan.maxStops);
   const windows: FlexibleDateWindowResult[] = [];
   let creditsUsed = 0;
-  let liveRequestsAttempted = 0;
+  let liveBudgetConsumed = 0;
+  let networkAttempts = 0;
   let quotaNotice: SerpQuotaExceededPayload | null = null;
   let statusMessage: string | null = null;
   let stopLiveCallsReason: 'quota' | 'unconfigured' | 'offline' | null = null;
@@ -768,7 +982,7 @@ export async function runFlexibleFlightScan(params: {
       monthlyUsed: q.monthlyUsed,
       monthlyLimit: q.monthlyLimit,
       nextUnlockDate: q.nextUnlockDate,
-      message: `Weekly SerpApi quota reached (${q.used}/${q.weekCeiling}). Next allotment unlocks ${q.nextUnlockDate}.`,
+      message: `Weekly live search limit reached (${q.used}/${q.weekCeiling}). Next allotment unlocks ${q.nextUnlockDate}.`,
     };
     stopLiveCallsReason = 'quota';
     statusMessage = quotaNotice.message ?? null;
@@ -836,12 +1050,12 @@ export async function runFlexibleFlightScan(params: {
     // 3. Enforce hard credit cap and stop-early guards before any network call
     if (
       stopLiveCallsReason !== null ||
-      liveRequestsAttempted >= plan.effectiveLiveBudget ||
-      liveRequestsAttempted >= MAX_FLEXIBLE_SCAN_CREDITS
+      liveBudgetConsumed >= plan.effectiveLiveBudget ||
+      networkAttempts >= MAX_FLEXIBLE_SCAN_CREDITS
     ) {
       const hitQuota =
         stopLiveCallsReason === 'quota' ||
-        (plan.remainingThisWeek !== null && liveRequestsAttempted >= plan.remainingThisWeek);
+        (plan.remainingThisWeek !== null && liveBudgetConsumed >= plan.remainingThisWeek);
       if (hitQuota && !quotaNotice && params.quotaStatus?.status === 'ok') {
         const q = params.quotaStatus;
         quotaNotice = {
@@ -852,7 +1066,7 @@ export async function runFlexibleFlightScan(params: {
           monthlyUsed: Math.min(q.monthlyLimit, q.monthlyUsed + creditsUsed),
           monthlyLimit: q.monthlyLimit,
           nextUnlockDate: q.nextUnlockDate,
-          message: `Weekly SerpApi quota limit reached (${q.weekCeiling} weekly cap). Remaining windows were skipped.`,
+          message: `Weekly live search limit reached (${q.weekCeiling} weekly cap). Remaining windows were skipped.`,
         };
         statusMessage = quotaNotice.message ?? null;
       }
@@ -883,14 +1097,14 @@ export async function runFlexibleFlightScan(params: {
             : stopLiveCallsReason === 'unconfigured'
               ? 'Live flight search is not configured.'
               : hitQuota
-                ? 'Skipped to stay within weekly SerpApi quota.'
-                : 'Skipped due to scan credit cap.',
+                ? 'Skipped to stay within weekly search limit.'
+                : 'Skipped due to scan search cap.',
       });
       continue;
     }
 
     // 4. Execute single sequential guarded /api/flights call
-    liveRequestsAttempted += 1;
+    networkAttempts += 1;
     const resp = await fetchLiveFlights({
       departureId: plan.originIata,
       arrivalId: plan.destIata,
@@ -910,13 +1124,16 @@ export async function runFlexibleFlightScan(params: {
     if (quotaPayload) {
       quotaNotice = quotaPayload;
       stopLiveCallsReason = 'quota';
-      statusMessage = quotaPayload.message ?? 'Weekly SerpApi quota reached.';
+      statusMessage = quotaPayload.message ?? 'Weekly live search limit reached.';
     } else if (resp.status === 'unconfigured') {
       stopLiveCallsReason = 'unconfigured';
       statusMessage =
         resp.message ?? 'Live flight proxy unavailable; use Google Flights links to check dates.';
     } else if (resp.status === 'ok' && !resp.cached) {
       creditsUsed += 1;
+      liveBudgetConsumed += 1;
+    } else if (resp.status === 'error') {
+      liveBudgetConsumed += 1;
     }
 
     windows.push(

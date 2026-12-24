@@ -345,13 +345,14 @@ function readPolicyFromEnv(overrides?: SerpQuotaPolicyConfig): {
   const envWeekly = parseOptionalPositiveInt(process.env.SERPAPI_WEEKLY_LIMIT);
   const envReserve = parseOptionalPositiveInt(process.env.SERPAPI_RESERVE_BUFFER);
   const envStrict = parseEnvBoolean(process.env.SERPAPI_STRICT_QUOTA);
+  const envAllowReserve = parseEnvBoolean(process.env.SERPAPI_ALLOW_RESERVE);
 
   return {
     cycleStartDay: overrides?.cycleStartDay ?? envCycleDay ?? DEFAULT_CYCLE_START_DAY,
     weeklyLimitOverride: overrides?.weeklyLimit ?? envWeekly,
     reserveBufferOverride: overrides?.reserveBuffer ?? envReserve,
     strictQuota: overrides?.strictQuota ?? envStrict,
-    allowReserve: overrides?.allowReserve ?? false,
+    allowReserve: overrides?.allowReserve ?? envAllowReserve,
   };
 }
 
