@@ -22,7 +22,7 @@ import type {
   TripBasics,
   YtdStatusInputs,
 } from '../types/optimizer';
-import { formatCpp, formatHours, formatPoints, formatUsd } from '../utils/formatters';
+import { formatCpp, formatHours, formatPlaceDisplay, formatPoints, formatUsd } from '../utils/formatters';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
   evaluateFlightSlotCap,
@@ -598,8 +598,11 @@ export function buildTextSummary(state: OptimizerState, results: OptimizerResult
   const hotel = results.hotel;
   const chosenLabel = state.chosenMode ? results.columns[state.chosenMode].label : 'None selected';
 
+  const originDisplay = formatPlaceDisplay(state.trip.origin) || state.trip.origin;
+  const destDisplay = formatPlaceDisplay(state.trip.destination) || state.trip.destination;
+
   const lines = [
-    `=== ${state.trip.tripName} (${state.trip.origin} -> ${state.trip.destination}) ===`,
+    `=== ${state.trip.tripName} (${originDisplay} -> ${destDisplay}) ===`,
     `Party: ${state.trip.travelers} traveler(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`,
     `Traveler Selection: ${chosenLabel}`,
     `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`,

@@ -1094,7 +1094,7 @@ export function Tab1TripSetup({
             />
             <span className="wallet-item-text">
               <strong>Amex Hilton Honors Surpass</strong>
-              <span>12x Hilton, 6x gas/dining, $50/qtr credit, National Executive</span>
+              <span>Complimentary Gold, 12x Hilton, 6x gas/dining, $50/qtr credit, National Executive</span>
             </span>
           </label>
 
@@ -1139,7 +1139,7 @@ export function Tab1TripSetup({
             {showAdvanced ? '- Hide Assumptions' : '+ Advanced Assumptions'}
           </button>
           <span className="disclosure-summary tabular-nums">
-            CPP: {formatCpp(assumptions.pointValuationUsd)} | Mileage:{' '}
+            Point Value: {formatCpp(assumptions.pointValuationUsd)} | Mileage:{' '}
             {assumptions.useIrsStandardRate
               ? `IRS $${assumptions.irsPerMileRate.toFixed(2)}/mi`
               : assumptions.includeWearAndTear
@@ -1280,7 +1280,9 @@ export function Tab1TripSetup({
               <div className="field">
                 <label className="field-label" htmlFor="input-cpp-valuation">
                   Hilton Point Valuation
-                  <span className="field-hint">{formatCpp(assumptions.pointValuationUsd)}</span>
+                  <span className="field-hint">
+                    {formatCpp(assumptions.pointValuationUsd)} · values redeemable points earned &amp; spent
+                  </span>
                 </label>
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
                   <div style={{ flex: '1 1 130px' }}>

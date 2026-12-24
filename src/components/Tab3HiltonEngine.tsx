@@ -7,6 +7,7 @@ import {
 } from '../constants/hilton2026';
 import { buildHiltonSearchUrl } from '../services/deepLinks';
 import type {
+  GlobalAssumptions,
   HiltonStayInputs,
   HiltonTierId,
   HotelsApiResponse,
@@ -16,7 +17,7 @@ import type {
   SerpQuotaExceededPayload,
   YtdStatusInputs,
 } from '../types/optimizer';
-import { formatCpp, formatPoints, formatUsd } from '../utils/formatters';
+import { formatCpp, formatPlaceDisplay, formatPoints, formatUsd } from '../utils/formatters';
 import { NumericInput } from './NumericInput';
 
 interface Tab3HiltonEngineProps {
@@ -28,11 +29,20 @@ interface Tab3HiltonEngineProps {
   onCheckHotelRates: () => Promise<void>;
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onApplyHotelProperty: (property: LiveHotelProperty) => void;
+  onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
   onUpdateYtd: (patch: Partial<YtdStatusInputs>) => void;
 }
 
 const STANDARD_10X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 10);
 const REDUCED_5X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 5);
+const EXTENDED_3X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 3);
+
+const CPP_QUICK_VALUES = [
+  { label: '0.40¢', value: 0.004 },
+  { label: '0.50¢', value: 0.005 },
+  { label: '0.60¢', value: 0.006 },
+  { label: '0.70¢', value: 0.007 },
+];
 
 function formatShortTimestamp(iso?: string | null): string | null {
   if (!iso) return null;
@@ -55,14 +65,17 @@ export function Tab3HiltonEngine({
   onCheckHotelRates,
   onUpdateHilton,
   onApplyHotelProperty,
+  onUpdateAssumptions,
   onUpdateYtd,
 }: Tab3HiltonEngineProps) {
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showStayTuning, setShowStayTuning] = useState(false);
+  const [showCardAndYtd, setShowCardAndYtd] = useState(false);
 
   const { trip, assumptions, hilton, ytd, wallet, chosenMode } = state;
   const { hotel, tiersAndMilestones } = results;
   const { cashStay, pointsStay, multipliers, effectiveTier } = hotel;
 
+  const destinationDisplay = formatPlaceDisplay(trip.destination) || trip.destination;
   const hasSurpassActive = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
   const spendBasisColumn = results.columns[chosenMode ?? 'drive'];
   const airfarePaymentCard = hilton.airfarePaymentCard ?? 'aa_card';
@@ -70,15 +83,15 @@ export function Tab3HiltonEngine({
     spendBasisColumn.mode === 'drive'
       ? 0
       : spendBasisColumn.baseTransportUsd + spendBasisColumn.ancillaryFeesUsd;
-  const excludedFnbFromCardUsd = Math.min(
-    hotel.activeStay.grossHotelCashUsd,
-    hotel.activeStay.fnbCreditValueUsd,
-  );
   const hotelsDatesMismatch = Boolean(
     hotelsData?.status === 'ok' &&
       (hotelsData.checkInDate !== trip.startDate || hotelsData.checkOutDate !== trip.endDate),
   );
   const hotelsFetchedLabel = formatShortTimestamp(hotelsData?.fetchedAt);
+  const hotelBaseAndElitePoints =
+    hotel.activeStay.basePointsEarned + hotel.activeStay.eliteBonusPointsEarned;
+  const pointsDeltaAbs = Math.abs(hotel.cashVsPointsNetDeltaUsd);
+  const pointsWins = hotel.cashVsPointsNetDeltaUsd >= 0;
 
   const hiltonRatesUrl = useMemo(
     () =>
@@ -98,10 +111,10 @@ export function Tab3HiltonEngine({
       <div className="section-head">
         <div>
           <span className="section-eyebrow">Step 3 of 4</span>
-          <h2 className="section-title">2026 Hilton Honors &amp; Amex Surpass Rules</h2>
+          <h2 className="section-title">2026 Hilton Honors &amp; Amex Surpass</h2>
           <p className="section-deck">
-            Models 2026 portfolio earn multipliers (10x vs. 5x), Diamond Reserve dual-gate
-            qualification, 5th Night Free awards, waived resort fees, and quarterly Surpass credits.
+            Compare paying cash vs. redeeming points using 2026 Hilton earn rates (10x, 5x, and 3x),
+            5th Night Free, waived resort fees, and separate status vs. card spend tracking.
           </p>
         </div>
         <div className="tabular-nums" style={{ fontSize: '0.875rem', textAlign: 'right' }}>
@@ -115,10 +128,346 @@ export function Tab3HiltonEngine({
         </div>
       </div>
 
-      {/* On-Demand Google Hotels Property Selector (Manual/Catalog-First) */}
+      {/* Core Stay Inputs */}
       <section className="sub-section">
         <div className="sub-section-head">
-          <h3 className="sub-section-title">Local Hilton Properties ({trip.destination})</h3>
+          <h3 className="sub-section-title">Stay Configuration</h3>
+          <div className="segmented" role="group" aria-label="Booking mode">
+            <button
+              id="btn-mode-cash"
+              type="button"
+              className={`seg-btn ${hilton.bookingMode === 'cash' ? 'active' : ''}`}
+              onClick={() => onUpdateHilton({ bookingMode: 'cash' })}
+            >
+              Cash Stay
+            </button>
+            <button
+              id="btn-mode-points"
+              type="button"
+              className={`seg-btn ${hilton.bookingMode === 'points' ? 'active' : ''}`}
+              onClick={() => onUpdateHilton({ bookingMode: 'points' })}
+            >
+              Points Stay
+            </button>
+          </div>
+        </div>
+
+        <div className="grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="select-hilton-brand">
+              Hilton Brand
+              <span className="field-hint">{hotel.brand.basePointsPerDollar}x Base</span>
+            </label>
+            <select
+              id="select-hilton-brand"
+              className="select-control"
+              value={hilton.brandId}
+              onChange={(e) => onUpdateHilton({ brandId: e.target.value })}
+            >
+              <optgroup label="10 Base Pts / $1 — Standard Brands">
+                {STANDARD_10X_BRANDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} (10x)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="5 Base Pts / $1 — Reduced-Earn Brands (2026)">
+                {REDUCED_5X_BRANDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} (5x)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="3 Base Pts / $1 — Extended-Stay Brands (2026)">
+                {EXTENDED_3X_BRANDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} (3x)
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <span className="field-hint">{hotel.brand.ruleNote}</span>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="select-hilton-tier">
+              Current Hilton Status
+              <span className="field-hint">
+                +{(effectiveTier.eliteBonusRate * 100).toFixed(0)}% Elite Bonus
+              </span>
+            </label>
+            <select
+              id="select-hilton-tier"
+              className="select-control"
+              value={hilton.selectedTier}
+              onChange={(e) =>
+                onUpdateHilton({ selectedTier: e.target.value as HiltonTierId })
+              }
+            >
+              {HILTON_2026_TIER_ORDER.map((id) => {
+                const t = HILTON_2026_TIERS[id];
+                return (
+                  <option key={id} value={id}>
+                    {t.name} (+{(t.eliteBonusRate * 100).toFixed(0)}% bonus)
+                  </option>
+                );
+              })}
+            </select>
+            {hotel.tierUpgradedReason ? (
+              <span className="field-hint text-savings">{hotel.tierUpgradedReason}</span>
+            ) : null}
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-hotel-rate">
+              <span>
+                Nightly Cash Rate ({hilton.rateSource === 'live_serpapi' ? 'Live' : 'Manual'})
+              </span>
+              <span className="field-hint">Before {hilton.taxRatePct.toFixed(1)}% tax</span>
+            </label>
+            <NumericInput
+              id="input-hotel-rate"
+              value={hilton.nightlyCashRate}
+              prefix="$"
+              suffix="/nt"
+              onChange={(val) =>
+                onUpdateHilton({ nightlyCashRate: val, rateSource: 'manual' })
+              }
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="input-points-per-night">
+              Standard Award Rate
+              <span className="field-hint">
+                {pointsStay.freeNightsApplied > 0
+                  ? `${pointsStay.paidPointNights} paid of ${trip.nights} nights`
+                  : `${trip.nights} nights`}
+              </span>
+            </label>
+            <NumericInput
+              id="input-points-per-night"
+              value={hilton.pointsPerNight}
+              decimals={0}
+              suffix="pts/nt"
+              onChange={(val) => onUpdateHilton({ pointsPerNight: val })}
+            />
+          </div>
+
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <label className="field-label" htmlFor="select-surpass-quarters">
+              Unused Amex Surpass Quarterly Hilton Credits ($50/quarter)
+              <span className="field-hint tabular-nums">
+                Applied: {formatUsd(hotel.activeStay.surpassCreditAppliedUsd, 2)}
+              </span>
+            </label>
+            <select
+              id="select-surpass-quarters"
+              className="select-control"
+              disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
+              value={hilton.unusedQuarterlyCreditsCount}
+              onChange={(e) =>
+                onUpdateHilton({
+                  unusedQuarterlyCreditsCount: Number(e.target.value) as 0 | 1 | 2,
+                })
+              }
+            >
+              <option value={0}>0 Unused Quarters ($0 remaining credit)</option>
+              <option value={1}>1 Unused Quarter ($50 max statement credit)</option>
+              <option value={2}>2 Unused Quarters / Split Deposit ($100 max statement credit)</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Plain-English Cash vs. Points Verdict */}
+        <div
+          className="paper-panel verdict-callout tabular-nums"
+          style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'baseline',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+            }}
+          >
+            <strong style={{ fontSize: '0.95rem', color: 'var(--ink-primary)' }}>
+              {pointsDeltaAbs < 0.5
+                ? 'Cash and Points are essentially tied on net value'
+                : pointsWins
+                  ? `Points Stay saves ${formatUsd(pointsDeltaAbs, 0)} vs. Cash Stay`
+                  : `Cash Stay saves ${formatUsd(pointsDeltaAbs, 0)} vs. Points Stay`}
+            </strong>
+            <span id="live-total-multiplier" className="text-navy" style={{ fontSize: '0.875rem', fontWeight: 600 }}>
+              Cash Earn: {multipliers.totalPerDollar}x ({multipliers.basePerDollar}x base +{' '}
+              {multipliers.eliteBonusPerDollar}x {effectiveTier.shortName} +{' '}
+              {multipliers.surpassPerDollar}x Surpass)
+            </span>
+          </div>
+
+          {pointsStay.freeNightsApplied > 0 ? (
+            <div id="fifth-night-free-banner" className="text-savings" style={{ fontSize: '0.875rem' }}>
+              <strong>5th Night Free Active ({effectiveTier.shortName}+):</strong>{' '}
+              {pointsStay.freeNightsApplied} free award{' '}
+              {pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'} applied on your{' '}
+              {trip.nights}-night stay — saves{' '}
+              <strong>{formatPoints(hotel.fifthNightFreePointSavings)}</strong>
+              {hotel.resortFeeSavingsOnPointsUsd > 0
+                ? ` plus ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in waived resort fees.`
+                : '.'}
+            </div>
+          ) : (
+            <div style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
+              {effectiveTier.id === 'member'
+                ? 'Silver or higher elite status is required for 5th Night Free on award stays.'
+                : `5th Night Free activates automatically on all-points stays of 5+ nights (current stay: ${trip.nights} nights).`}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Core Answer First: Cash Stay vs. Points Stay Comparison Table */}
+      <section className="sub-section">
+        <div className="sub-section-head">
+          <div>
+            <h3 className="sub-section-title">Cash Stay vs. Points Stay Comparison</h3>
+            <span className="sub-section-caption tabular-nums">
+              Point value: {formatCpp(assumptions.pointValuationUsd)} | Headline:{' '}
+              {formatCpp(hotel.headlineCppUsd)} | True Net:{' '}
+              <strong id="hilton-true-net-cpp" style={{ color: 'var(--ink-primary)' }}>
+                {formatCpp(hotel.trueNetCppUsd)}
+              </strong>
+            </span>
+          </div>
+
+          <div className="tabular-nums" style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
+            Net Spread:{' '}
+            <strong style={{ color: 'var(--ink-primary)' }}>
+              {pointsWins
+                ? `Points lower by ${formatUsd(pointsDeltaAbs, 2)}`
+                : `Cash lower by ${formatUsd(pointsDeltaAbs, 2)}`}
+            </strong>
+          </div>
+        </div>
+
+        <div className="table-wrap">
+          <table className="nyt-table tabular-nums">
+            <thead>
+              <tr>
+                <th>Lodging Valuation Item</th>
+                <th className="num">Cash Stay {hilton.bookingMode === 'cash' ? '(Active)' : ''}</th>
+                <th className="num">Points Stay {hilton.bookingMode === 'points' ? '(Active)' : ''}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Room Rate / Points Required ({trip.nights} nights)</td>
+                <td className="num">{formatUsd(cashStay.roomSubtotalUsd, 2)}</td>
+                <td className="num">
+                  {formatPoints(pointsStay.totalPointsRedeemed)}
+                  {pointsStay.freeNightsApplied > 0
+                    ? ` (${pointsStay.paidPointNights} paid + ${pointsStay.freeNightsApplied} free)`
+                    : ''}
+                </td>
+              </tr>
+              <tr>
+                <td>Lodging Taxes ({hilton.taxRatePct.toFixed(1)}%)</td>
+                <td className="num">{formatUsd(cashStay.taxesUsd, 2)}</td>
+                <td className="num">$0.00</td>
+              </tr>
+              <tr>
+                <td>Property Resort / Destination Fees</td>
+                <td className="num">{formatUsd(cashStay.resortFeesUsd, 2)}</td>
+                <td className="num text-savings">$0.00 (Waived)</td>
+              </tr>
+              {pointsStay.grossHotelCashUsd > 0 ? (
+                <tr>
+                  <td>Award Stay Room Charges (Dining / Folio, excl. taxes)</td>
+                  <td className="num">$0.00</td>
+                  <td className="num">{formatUsd(pointsStay.grossHotelCashUsd, 2)}</td>
+                </tr>
+              ) : null}
+              <tr>
+                <td>Surpass Quarterly Statement Credit</td>
+                <td className="num text-savings">-{formatUsd(cashStay.surpassCreditAppliedUsd, 2)}</td>
+                <td className="num text-savings">-{formatUsd(pointsStay.surpassCreditAppliedUsd, 2)}</td>
+              </tr>
+              <tr className="subtotal-row">
+                <td>Hotel Cash Out-of-Pocket After Credits</td>
+                <td className="num">{formatUsd(cashStay.hotelCashAfterCreditUsd, 2)}</td>
+                <td className="num">{formatUsd(pointsStay.hotelCashAfterCreditUsd, 2)}</td>
+              </tr>
+              <tr>
+                <td>Redeemable Points Earned (Value @ {formatCpp(assumptions.pointValuationUsd)})</td>
+                <td className="num text-champagne">
+                  {formatPoints(cashStay.totalHotelPointsEarned)} (-
+                  {formatUsd(cashStay.hotelPointsEarnedValueUsd, 2)})
+                </td>
+                <td className="num text-champagne">
+                  {formatPoints(pointsStay.totalHotelPointsEarned)} (-
+                  {formatUsd(pointsStay.hotelPointsEarnedValueUsd, 2)})
+                </td>
+              </tr>
+              <tr>
+                <td>Points Redeemed Value (@ {formatCpp(assumptions.pointValuationUsd)})</td>
+                <td className="num">$0.00</td>
+                <td className="num">+{formatUsd(pointsStay.pointsRedeemedValueUsd, 2)}</td>
+              </tr>
+              <tr>
+                <td>MyWay Daily F&amp;B / Breakfast Value</td>
+                <td className="num text-savings">-{formatUsd(cashStay.fnbCreditValueUsd, 2)}</td>
+                <td className="num text-savings">-{formatUsd(pointsStay.fnbCreditValueUsd, 2)}</td>
+              </tr>
+              <tr className="total-row">
+                <td>Total Lodging Cost (Cash + Points Value)</td>
+                <td className="num">{formatUsd(cashStay.netEffectiveHotelCostUsd, 2)}</td>
+                <td className="num">{formatUsd(pointsStay.netEffectiveHotelCostUsd, 2)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* 3 Separate Buckets Reference Strip */}
+        <div className="bucket-legend-grid tabular-nums" aria-label="Three Separate Tracking Buckets">
+          <div className="bucket-legend-card">
+            <span className="bucket-legend-eyebrow">1. Hilton Eligible Spend</span>
+            <strong className="bucket-legend-val">
+              {formatUsd(hotel.activeStay.eligibleBaseSpendUsd, 2)}
+            </strong>
+            <span className="bucket-legend-desc">
+              Pre-tax room + qualifying folio only (excl. taxes &amp; resort fees). Counts toward
+              Hilton status.
+            </span>
+          </div>
+          <div className="bucket-legend-card">
+            <span className="bucket-legend-eyebrow">2. Amex Surpass Card Spend</span>
+            <strong className="bucket-legend-val">
+              {formatUsd(tiersAndMilestones.tripSurpassSpendUsd, 2)}
+            </strong>
+            <span className="bucket-legend-desc">
+              Total charged to Surpass incl. taxes &amp; fees ({spendBasisColumn.label}). Counts
+              toward $15K Free Night / $40K Diamond.
+            </span>
+          </div>
+          <div className="bucket-legend-card">
+            <span className="bucket-legend-eyebrow">3. Redeemable Points Earned</span>
+            <strong className="bucket-legend-val text-champagne">
+              {formatPoints(spendBasisColumn.totalPointsEarned)}
+            </strong>
+            <span className="bucket-legend-desc">
+              Base + Elite on pre-tax eligible stay; Surpass 12x on total hotel card charge.
+              Redeemable currency only — does not qualify for status.
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* On-Demand Google Hotels Property Selector */}
+      <section className="sub-section">
+        <div className="sub-section-head">
+          <h3 className="sub-section-title">Local Hilton Properties ({destinationDisplay})</h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
             <button
               id="btn-check-hotel-rate"
@@ -143,7 +492,7 @@ export function Tab3HiltonEngine({
 
         {hotelsLoading ? (
           <div className="editorial-note">
-            Searching Hilton portfolio properties near {trip.destination}...
+            Searching Hilton portfolio properties near {destinationDisplay}...
           </div>
         ) : hotelsData?.status === 'ok' && hotelsData.properties.length > 0 ? (
           <>
@@ -207,235 +556,277 @@ export function Tab3HiltonEngine({
             <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
               Next weekly allotment unlocks{' '}
               {hotelsData?.nextUnlockDate ?? quotaNotice?.nextUnlockDate ?? 'next week'}. Select
-              your Hilton brand below and enter your cash or points rate from Hilton.com.
+              your Hilton brand above and enter your cash or points rate from Hilton.com.
             </p>
           </div>
         ) : (
-          <div className="editorial-note">
-            <span className="provenance-tag">
-              {hilton.rateSource === 'live_serpapi'
-                ? 'LIVE · GOOGLE HOTELS'
-                : 'CATALOG / MANUAL-FIRST · SAVES LIVE SEARCHES'}
-            </span>
-            <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-              Live hotel lookups are on-demand so Refresh Live Data spends live searches only on
-              flights. Select your Hilton brand and rate below, or click Check Hotel Rate above.
-            </p>
-          </div>
+          <p className="field-hint" style={{ margin: 0 }}>
+            Live hotel lookups run on-demand so Refresh Live Data spends live searches only on
+            flights. Click Check Hotel Rate above to load properties near {destinationDisplay}.
+          </p>
         )}
       </section>
 
-      {/* Stay Configuration */}
-      <section className="sub-section">
-        <div className="sub-section-head">
-          <h3 className="sub-section-title">Stay Configuration</h3>
-          <div className="segmented" role="group" aria-label="Booking mode">
-            <button
-              id="btn-mode-cash"
-              type="button"
-              className={`seg-btn ${hilton.bookingMode === 'cash' ? 'active' : ''}`}
-              onClick={() => onUpdateHilton({ bookingMode: 'cash' })}
-            >
-              Cash Stay
-            </button>
-            <button
-              id="btn-mode-points"
-              type="button"
-              className={`seg-btn ${hilton.bookingMode === 'points' ? 'active' : ''}`}
-              onClick={() => onUpdateHilton({ bookingMode: 'points' })}
-            >
-              Points Stay
-            </button>
-          </div>
-        </div>
-
-        <div className="grid-2">
-          <div className="field">
-            <label className="field-label" htmlFor="select-hilton-brand">
-              Hilton Brand
-              <span className="field-hint">{hotel.brand.basePointsPerDollar}x Base</span>
-            </label>
-            <select
-              id="select-hilton-brand"
-              className="select-control"
-              value={hilton.brandId}
-              onChange={(e) => onUpdateHilton({ brandId: e.target.value })}
-            >
-              <optgroup label="10 Base Pts / $1 — Standard Brands">
-                {STANDARD_10X_BRANDS.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} (10x)
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="5 Base Pts / $1 — Reduced-Earn Brands (2026)">
-                {REDUCED_5X_BRANDS.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} (5x)
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-            <span className="field-hint">{hotel.brand.ruleNote}</span>
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="select-hilton-tier">
-              Current Hilton Status
-              <span className="field-hint">
-                +{(effectiveTier.eliteBonusRate * 100).toFixed(0)}% Elite Bonus
-              </span>
-            </label>
-            <select
-              id="select-hilton-tier"
-              className="select-control"
-              value={hilton.selectedTier}
-              onChange={(e) =>
-                onUpdateHilton({ selectedTier: e.target.value as HiltonTierId })
-              }
-            >
-              {HILTON_2026_TIER_ORDER.map((id) => {
-                const t = HILTON_2026_TIERS[id];
-                return (
-                  <option key={id} value={id}>
-                    {t.name} (+{(t.eliteBonusRate * 100).toFixed(0)}% bonus)
-                  </option>
-                );
-              })}
-            </select>
-            {hotel.tierUpgradedReason ? (
-              <span className="field-hint text-savings">{hotel.tierUpgradedReason}</span>
-            ) : null}
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="input-hotel-rate">
-              <span>
-                Nightly Cash Rate (
-                {hilton.rateSource === 'live_serpapi' ? 'Live' : 'Manual'})
-              </span>
-              <span className="field-hint">Before {hilton.taxRatePct.toFixed(1)}% tax</span>
-            </label>
-            <NumericInput
-              id="input-hotel-rate"
-              value={hilton.nightlyCashRate}
-              prefix="$"
-              suffix="/nt"
-              onChange={(val) =>
-                onUpdateHilton({ nightlyCashRate: val, rateSource: 'manual' })
-              }
-            />
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="input-points-per-night">
-              Standard Award Rate
-              <span className="field-hint">
-                {pointsStay.freeNightsApplied > 0
-                  ? `${pointsStay.paidPointNights} paid of ${trip.nights} nights`
-                  : `${trip.nights} nights`}
-              </span>
-            </label>
-            <NumericInput
-              id="input-points-per-night"
-              value={hilton.pointsPerNight}
-              decimals={0}
-              suffix="pts/nt"
-              onChange={(val) => onUpdateHilton({ pointsPerNight: val })}
-            />
-          </div>
-
-          <div className="field" style={{ gridColumn: '1 / -1' }}>
-            <label className="field-label" htmlFor="select-surpass-quarters">
-              Unused Amex Surpass Quarterly Hilton Credits ($50/quarter)
-              <span className="field-hint tabular-nums">
-                Applied: {formatUsd(hotel.activeStay.surpassCreditAppliedUsd, 2)}
-              </span>
-            </label>
-            <select
-              id="select-surpass-quarters"
-              className="select-control"
-              disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
-              value={hilton.unusedQuarterlyCreditsCount}
-              onChange={(e) =>
-                onUpdateHilton({
-                  unusedQuarterlyCreditsCount: Number(e.target.value) as 0 | 1 | 2,
-                })
-              }
-            >
-              <option value={0}>0 Unused Quarters ($0 remaining credit)</option>
-              <option value={1}>1 Unused Quarter ($50 max statement credit)</option>
-              <option value={2}>2 Unused Quarters / Split Deposit ($100 max statement credit)</option>
-            </select>
-          </div>
-        </div>
-
-        <div
-          className="paper-panel tabular-nums"
-          style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: '0.5rem',
-              fontSize: '0.9rem',
-            }}
-          >
-            <span>
-              <strong>Cash Earn Stack:</strong> {multipliers.basePerDollar}x Brand Base +{' '}
-              {multipliers.eliteBonusPerDollar}x {effectiveTier.shortName} +{' '}
-              {multipliers.surpassPerDollar}x Surpass Direct
+      {/* Status Progress & Surpass Card Spend Milestones */}
+      <div className="grid-2">
+        <section className="sub-section">
+          <div className="sub-section-head">
+            <h3 className="sub-section-title">
+              {tiersAndMilestones.tripCheckoutYear} Hilton Honors Qualification
+            </h3>
+            <span className="sub-section-caption">
+              After Trip: <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
             </span>
-            <strong id="live-total-multiplier" className="text-navy">
-              {multipliers.totalPerDollar}x Total
-            </strong>
           </div>
 
-          {pointsStay.freeNightsApplied > 0 ? (
-            <div id="fifth-night-free-banner" className="text-savings" style={{ fontSize: '0.875rem' }}>
-              <strong>5th Night Free Active ({effectiveTier.shortName}+):</strong>{' '}
-              {pointsStay.freeNightsApplied} free award{' '}
-              {pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'} applied on your{' '}
-              {trip.nights}-night stay — saves{' '}
-              <strong>{formatPoints(hotel.fifthNightFreePointSavings)}</strong>
-              {hotel.resortFeeSavingsOnPointsUsd > 0
-                ? ` plus ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} waived resort fees.`
-                : '.'}
+          {tiersAndMilestones.hiltonCalendarYearReset && tiersAndMilestones.hiltonResetLabel ? (
+            <div
+              id="hilton-calendar-reset-banner"
+              className="editorial-note champagne tabular-nums"
+              style={{ padding: '0.6rem 0.85rem' }}
+            >
+              <strong>{tiersAndMilestones.hiltonResetLabel}</strong>
+              <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                Trip checks out in {tiersAndMilestones.tripCheckoutYear} while your baseline is{' '}
+                {tiersAndMilestones.ytdSpendYear} ({tiersAndMilestones.recordedYtdNights}n /{' '}
+                {tiersAndMilestones.recordedYtdStays}s /{' '}
+                {formatUsd(tiersAndMilestones.recordedYtdEligibleSpend)} Hilton eligible spend).
+                Hilton resets nights, stays, and Hilton eligible spend to 0 on Jan 1,{' '}
+                {tiersAndMilestones.tripCheckoutYear} with 0 rollover nights.
+              </p>
             </div>
-          ) : (
-            <div style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
-              {effectiveTier.id === 'member'
-                ? 'Silver or higher elite status is required for 5th Night Free on award stays.'
-                : `5th Night Free activates automatically on all-points stays of 5+ nights (current stay: ${trip.nights} nights).`}
-            </div>
-          )}
-        </div>
-      </section>
+          ) : null}
 
-      {/* Collapsible Advanced Hilton & YTD Assumptions */}
-      <section className="sub-section" style={{ gap: 0 }}>
+          <div className="field-hint tabular-nums">
+            After trip stay activity: {tiersAndMilestones.afterNights} nights ·{' '}
+            {tiersAndMilestones.afterStays} stays ·{' '}
+            {formatUsd(tiersAndMilestones.afterEligibleSpend)} Hilton eligible spend
+          </div>
+
+          <div>
+            {tiersAndMilestones.tierChecks.map((check) => (
+              <div key={check.tier.id} className="hairline-progress-item">
+                <div className="hairline-progress-head tabular-nums">
+                  <span>
+                    <strong>{check.tier.name}</strong>{' '}
+                    <span style={{ color: 'var(--ink-secondary)', fontSize: '0.8125rem' }}>
+                      ({check.tier.nightsRequired}n{' '}
+                      {check.tier.requiresBothActivityAndSpend ? 'or' : '/'}{' '}
+                      {check.tier.staysRequired}s{' '}
+                      {check.tier.requiresBothActivityAndSpend ? 'AND' : 'or'}{' '}
+                      {formatUsd(check.tier.eligibleSpendRequired)} Hilton eligible spend)
+                    </span>
+                  </span>
+                  {check.surpassBadge ? (
+                    <span className="tier-status-badge">{check.surpassBadge}</span>
+                  ) : (
+                    <span
+                      className={check.qualifiedAfterTrip ? 'text-savings' : ''}
+                      style={{
+                        fontWeight: check.qualifiedAfterTrip ? 600 : 400,
+                        color: check.qualifiedAfterTrip ? undefined : 'var(--ink-secondary)',
+                        textAlign: 'right',
+                      }}
+                    >
+                      {check.remainingText}
+                    </span>
+                  )}
+                </div>
+                <div className="hairline-progress-track">
+                  <div
+                    className={`hairline-progress-fill ${
+                      check.qualifiedAfterTrip ? 'savings' : ''
+                    }`}
+                    style={{ width: `${check.overallProgressPct.toFixed(1)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <p className="field-hint" style={{ margin: 0 }}>
+            Effective Jan 1, 2026: Hilton Eligible Spend counts pre-tax room + qualifying folio
+            only (excludes taxes and resort fees). Redeemable points do not qualify for status; 0
+            nights roll into 2027. Diamond Reserve requires both nights/stays AND $18,000 Hilton
+            eligible spend with no credit card shortcut.
+          </p>
+        </section>
+
+        <section className="sub-section">
+          <div className="sub-section-head">
+            <h3 className="sub-section-title">Amex Surpass Card Spend Milestones</h3>
+            <span className="sub-section-caption tabular-nums">
+              {spendBasisColumn.label} Card Spend: +
+              {formatUsd(tiersAndMilestones.tripSurpassSpendUsd)}
+            </span>
+          </div>
+
+          {tiersAndMilestones.surpassCalendarYearReset && tiersAndMilestones.surpassResetLabel ? (
+            <div
+              id="surpass-calendar-reset-banner"
+              className="editorial-note champagne tabular-nums"
+              style={{ padding: '0.6rem 0.85rem' }}
+            >
+              <strong>{tiersAndMilestones.surpassResetLabel}</strong>
+              <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
+                Trip departs in {tiersAndMilestones.tripDepartureYear} while YTD card spend
+                reflects {tiersAndMilestones.ytdSpendYear} (
+                {formatUsd(tiersAndMilestones.recordedYtdSurpassSpendUsd)}). Calendar-year card
+                spend resets Jan 1, {tiersAndMilestones.tripDepartureYear}, starting from $0 YTD.
+              </p>
+            </div>
+          ) : null}
+
+          <div>
+            <div className="hairline-progress-item">
+              <div className="hairline-progress-head tabular-nums">
+                <strong>$15,000 Free Night Reward</strong>
+                <span className={tiersAndMilestones.fnrMilestone.unlockedAfter ? 'text-savings' : ''}>
+                  {tiersAndMilestones.fnrMilestone.unlockedAfter
+                    ? 'Unlocked'
+                    : `${formatUsd(tiersAndMilestones.fnrMilestone.remainingAfterUsd)} remaining`}
+                </span>
+              </div>
+              <div className="hairline-progress-track">
+                <div
+                  className="hairline-progress-fill champagne"
+                  style={{ width: `${tiersAndMilestones.fnrMilestone.afterPct.toFixed(1)}%` }}
+                />
+                <div
+                  className="hairline-progress-fill before champagne"
+                  style={{ width: `${tiersAndMilestones.fnrMilestone.beforePct.toFixed(1)}%` }}
+                />
+              </div>
+              <span className="field-hint tabular-nums">
+                {tiersAndMilestones.surpassCalendarYearReset &&
+                tiersAndMilestones.surpassResetLabel ? (
+                  <>
+                    {tiersAndMilestones.surpassResetLabel} →{' '}
+                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} Amex Surpass card spend after
+                    trip ({spendBasisColumn.label})
+                  </>
+                ) : (
+                  <>
+                    {formatUsd(tiersAndMilestones.beforeSurpassSpend)} YTD (
+                    {tiersAndMilestones.ytdSpendYear}) →{' '}
+                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} Amex Surpass card spend after
+                    trip ({spendBasisColumn.label})
+                  </>
+                )}
+              </span>
+            </div>
+
+            <div className="hairline-progress-item">
+              <div className="hairline-progress-head tabular-nums">
+                <strong>$40,000 Diamond Status Upgrade</strong>
+                <span
+                  className={
+                    tiersAndMilestones.diamondSpendMilestone.unlockedAfter ? 'text-savings' : ''
+                  }
+                >
+                  {tiersAndMilestones.diamondSpendMilestone.unlockedAfter
+                    ? 'Unlocked through next year'
+                    : `${formatUsd(tiersAndMilestones.diamondSpendMilestone.remainingAfterUsd)} remaining`}
+                </span>
+              </div>
+              <div className="hairline-progress-track">
+                <div
+                  className="hairline-progress-fill"
+                  style={{
+                    width: `${tiersAndMilestones.diamondSpendMilestone.afterPct.toFixed(1)}%`,
+                  }}
+                />
+                <div
+                  className="hairline-progress-fill before"
+                  style={{
+                    width: `${tiersAndMilestones.diamondSpendMilestone.beforePct.toFixed(1)}%`,
+                  }}
+                />
+              </div>
+              <span className="field-hint">
+                Counts total charged to Surpass (incl. taxes &amp; fees). Upgrades to Diamond
+                through the end of the next calendar year.
+              </span>
+            </div>
+          </div>
+
+          <div className="paper-panel tabular-nums" style={{ padding: '0.85rem 1rem' }}>
+            <div
+              style={{
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                color: 'var(--ink-secondary)',
+                marginBottom: '0.45rem',
+              }}
+            >
+              Redeemable Points Earned ({spendBasisColumn.label} +{' '}
+              {hilton.bookingMode === 'points' ? 'Points' : 'Cash'})
+            </div>
+            <div className="foot-line">
+              <span>Hotel Base + Elite (pre-tax eligible stay)</span>
+              <span className="val">{formatPoints(hotelBaseAndElitePoints)}</span>
+            </div>
+            {hotel.activeStay.brandBonusPointsEarned > 0 ? (
+              <div className="foot-line">
+                <span>LivSmart 10-Night Stay Bonus</span>
+                <span className="val">{formatPoints(hotel.activeStay.brandBonusPointsEarned)}</span>
+              </div>
+            ) : null}
+            <div className="foot-line">
+              <span>Hotel Surpass 12x (total hotel card charge)</span>
+              <span className="val">{formatPoints(hotel.activeStay.surpassCardPointsEarned)}</span>
+            </div>
+            <div className="foot-line">
+              <span>
+                Transport &amp; Ground Surpass Points
+                {spendBasisColumn.mode !== 'drive' && airfarePaymentCard === 'aa_card'
+                  ? ' (0 pts on AA Card airfare)'
+                  : ''}
+              </span>
+              <span className="val">{formatPoints(spendBasisColumn.transportPointsEarned)}</span>
+            </div>
+            <div className="foot-line total">
+              <span>Total Redeemable Points Earned</span>
+              <span className="val text-champagne">
+                {formatPoints(spendBasisColumn.totalPointsEarned)} (
+                {formatUsd(spendBasisColumn.totalPointsEarnedValueUsd, 2)})
+              </span>
+            </div>
+            <p className="field-hint" style={{ margin: '0.5rem 0 0' }}>
+              Base + Elite apply to pre-tax Hilton eligible stay charges; Surpass 12x applies to
+              the total hotel card charge (incl. taxes &amp; resort fees). Total points are
+              redeemable currency only and do not qualify for status.
+            </p>
+          </div>
+        </section>
+      </div>
+
+      {/* Collapsible Advanced Tuning Disclosures (Grouped Cleanly Below Core Answer) */}
+      <section className="sub-section" style={{ gap: '0' }}>
         <div className="disclosure-bar">
           <button
-            id="btn-toggle-tab3-advanced"
+            id="btn-toggle-tab3-stay-tuning"
             type="button"
             className="disclosure-btn"
-            aria-expanded={showAdvanced}
-            onClick={() => setShowAdvanced((prev) => !prev)}
+            aria-expanded={showStayTuning}
+            onClick={() => setShowStayTuning((prev) => !prev)}
           >
-            {showAdvanced ? '- Hide Assumptions' : '+ Advanced Assumptions'}
+            {showStayTuning
+              ? '- Hide Stay Details, Folio & Point Value'
+              : '+ Stay Details, Folio & Point Value'}
           </button>
           <span className="disclosure-summary tabular-nums">
             Tax: {hilton.taxRatePct.toFixed(1)}% | Resort Fee:{' '}
             {hilton.includeResortFee ? `${formatUsd(hilton.dailyResortFee)}/nt` : 'None'} | MyWay
             F&amp;B: {hilton.fnbEnabled ? `${formatUsd(hilton.dailyFnbValuePerPerson)}/guest` : 'Off'}{' '}
-            | YTD: {ytd.ytdNights}n / {formatUsd(ytd.ytdSurpassSpend)}
+            | Point Value: {formatCpp(assumptions.pointValuationUsd)}
           </span>
         </div>
 
-        {showAdvanced ? (
-          <div className="paper-panel editorial-stack" style={{ gap: '1.5rem' }}>
+        {showStayTuning ? (
+          <div className="paper-panel editorial-stack" style={{ gap: '1.35rem' }}>
             <div className="grid-2">
               <div className="field">
                 <label className="field-label" htmlFor="input-hotel-tax">
@@ -452,7 +843,7 @@ export function Tab3HiltonEngine({
 
               <div className="field">
                 <label className="field-label" htmlFor="input-award-incidentals">
-                  Award Stay Incidentals / Non-Waived Taxes
+                  Award Stay Room Charges (Dining / Folio, excl. taxes)
                 </label>
                 <NumericInput
                   id="input-award-incidentals"
@@ -460,13 +851,19 @@ export function Tab3HiltonEngine({
                   prefix="$"
                   onChange={(val) => onUpdateHilton({ awardIncidentalsUsd: val })}
                 />
+                <span className="field-hint">
+                  Earns Hilton Base + Elite points &amp; Hilton eligible spend (except SLH), plus
+                  12x on Surpass.
+                </span>
               </div>
 
               <div className="field">
                 <div className="toggle-row" style={{ paddingTop: 0 }}>
                   <div className="toggle-label-group">
                     <span className="toggle-title">Property Resort Fee</span>
-                    <span className="toggle-desc">Automatically $0 on all-points stays</span>
+                    <span className="toggle-desc">
+                      Excluded from Hilton eligible spend &amp; Base/Elite points; $0 on points stays
+                    </span>
                   </div>
                   <button
                     id="toggle-resort-fee"
@@ -521,11 +918,73 @@ export function Tab3HiltonEngine({
                   onChange={(val) => onUpdateHilton({ dailyFnbValuePerPerson: val })}
                 />
               </div>
-            </div>
 
+              <div className="field" style={{ gridColumn: '1 / -1' }}>
+                <label className="field-label" htmlFor="input-tab3-cpp-valuation">
+                  Custom Hilton Point Valuation
+                  <span className="field-hint">
+                    {formatCpp(assumptions.pointValuationUsd)} · synced with Trip Setup
+                  </span>
+                </label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div style={{ flex: '1 1 150px', maxWidth: '220px' }}>
+                    <NumericInput
+                      id="input-tab3-cpp-valuation"
+                      value={assumptions.pointValuationUsd}
+                      min={0}
+                      max={0.05}
+                      decimals={4}
+                      prefix="$"
+                      suffix="/pt"
+                      onChange={(val) => onUpdateAssumptions({ pointValuationUsd: val })}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                    {CPP_QUICK_VALUES.map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className={`btn btn-sm ${
+                          Math.abs(assumptions.pointValuationUsd - item.value) < 0.0001
+                            ? 'btn-primary'
+                            : ''
+                        }`}
+                        onClick={() => onUpdateAssumptions({ pointValuationUsd: item.value })}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="disclosure-bar" style={{ borderTop: showStayTuning ? undefined : 'none' }}>
+          <button
+            id="btn-toggle-tab3-advanced"
+            type="button"
+            className="disclosure-btn"
+            aria-expanded={showCardAndYtd}
+            onClick={() => setShowCardAndYtd((prev) => !prev)}
+          >
+            {showCardAndYtd
+              ? '- Hide Card Spend Assumptions & YTD Overrides'
+              : '+ Card Spend Assumptions & YTD Overrides'}
+          </button>
+          <span className="disclosure-summary tabular-nums">
+            Airfare Card: {airfarePaymentCard === 'aa_card' ? 'AA Card (0x Surpass)' : 'Surpass (3x)'}{' '}
+            | {tiersAndMilestones.ytdSpendYear} YTD: {ytd.ytdNights}n /{' '}
+            {formatUsd(ytd.ytdEligibleHiltonSpend)} Hilton / {formatUsd(ytd.ytdSurpassSpend)} Surpass
+          </span>
+        </div>
+
+        {showCardAndYtd ? (
+          <div className="paper-panel editorial-stack" style={{ gap: '1.4rem' }}>
             <div className="grid-2">
               <div>
-                <div className="toggle-row">
+                <div className="toggle-row" style={{ paddingTop: 0 }}>
                   <div className="toggle-label-group">
                     <span className="toggle-title">Hold Amex Surpass Card</span>
                     <span className="toggle-desc">
@@ -603,12 +1062,67 @@ export function Tab3HiltonEngine({
               </div>
             </div>
 
+            {/* Airfare Payment Card */}
+            <div
+              className="tabular-nums"
+              style={{
+                borderTop: '1px solid var(--rule-hairline)',
+                paddingTop: '1rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.45rem',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                }}
+              >
+                <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--ink-primary)' }}>
+                  Airfare Payment Card
+                </span>
+                <div className="segmented" role="group" aria-label="Airfare payment card">
+                  <button
+                    id="btn-airfare-card-aa"
+                    type="button"
+                    disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
+                    className={`seg-btn ${airfarePaymentCard === 'aa_card' ? 'active' : ''}`}
+                    onClick={() => onUpdateHilton({ airfarePaymentCard: 'aa_card' })}
+                  >
+                    AA Card
+                  </button>
+                  <button
+                    id="btn-airfare-card-surpass"
+                    type="button"
+                    disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
+                    className={`seg-btn ${airfarePaymentCard === 'surpass' ? 'active' : ''}`}
+                    onClick={() => onUpdateHilton({ airfarePaymentCard: 'surpass' })}
+                  >
+                    Surpass
+                  </button>
+                </div>
+              </div>
+              <p className="field-hint" style={{ margin: 0 }}>
+                Full hotel bill (room + taxes + resort fees, before any $50/qtr statement credit)
+                counts toward Amex Surpass card spend and 12x points.{' '}
+                {spendBasisColumn.mode === 'drive'
+                  ? 'Drive mode has no airfare; this setting applies when a flight mode is active.'
+                  : airfarePaymentCard === 'aa_card'
+                    ? `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to the AA card: 0 Surpass points earned and excluded from Surpass spend milestones.`
+                    : `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to Surpass: 3x Surpass points earned and counted toward Surpass spend milestones.`}
+              </p>
+            </div>
+
+            {/* YTD Overrides */}
             <div style={{ borderTop: '1px solid var(--rule-hairline)', paddingTop: '1rem' }}>
               <div className="field-label" style={{ marginBottom: '0.6rem' }}>
                 <span>{tiersAndMilestones.ytdSpendYear} Year-to-Date Baseline (Before This Trip)</span>
                 <span className="field-hint">
-                  Base Points do not qualify; {tiersAndMilestones.rolloverNightsTo2027} nights roll
-                  into 2027
+                  Resets to 0 automatically on {tiersAndMilestones.ytdSpendYear + 1} trips
                 </span>
               </div>
               <div className="grid-2" style={{ gap: '0.85rem' }}>
@@ -636,7 +1150,7 @@ export function Tab3HiltonEngine({
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="input-ytd-hilton-spend">
-                    YTD Eligible Hilton Spend
+                    YTD Hilton Eligible Spend
                   </label>
                   <NumericInput
                     id="input-ytd-hilton-spend"
@@ -647,7 +1161,7 @@ export function Tab3HiltonEngine({
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="input-ytd-surpass-spend">
-                    <span>YTD Amex Surpass Spend</span>
+                    <span>YTD Amex Surpass Card Spend</span>
                     <select
                       id="select-ytd-spend-year"
                       aria-label="YTD spend year"
@@ -672,355 +1186,6 @@ export function Tab3HiltonEngine({
           </div>
         ) : null}
       </section>
-
-      {/* Two-Column Cash Stay vs. Points Stay Comparison Table */}
-      <section className="sub-section">
-        <div className="sub-section-head">
-          <div>
-            <h3 className="sub-section-title">Cash Stay vs. Points Stay Net-Value Comparison</h3>
-            <span className="sub-section-caption tabular-nums">
-              Target: {formatCpp(assumptions.pointValuationUsd)} | Headline:{' '}
-              {formatCpp(hotel.headlineCppUsd)} | True Net:{' '}
-              <strong id="hilton-true-net-cpp" style={{ color: 'var(--ink-primary)' }}>
-                {formatCpp(hotel.trueNetCppUsd)}
-              </strong>
-            </span>
-          </div>
-
-          <div className="tabular-nums" style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
-            Economic Spread:{' '}
-            <strong style={{ color: 'var(--ink-primary)' }}>
-              {hotel.cashVsPointsNetDeltaUsd >= 0
-                ? `Points lower by ${formatUsd(hotel.cashVsPointsNetDeltaUsd, 2)}`
-                : `Cash lower by ${formatUsd(Math.abs(hotel.cashVsPointsNetDeltaUsd), 2)}`}
-            </strong>
-          </div>
-        </div>
-
-        <div className="table-wrap">
-          <table className="nyt-table tabular-nums">
-            <thead>
-              <tr>
-                <th>Lodging Valuation Item</th>
-                <th className="num">Cash Stay {hilton.bookingMode === 'cash' ? '(Active)' : ''}</th>
-                <th className="num">Points Stay {hilton.bookingMode === 'points' ? '(Active)' : ''}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Room Rate / Points Required ({trip.nights} nights)</td>
-                <td className="num">{formatUsd(cashStay.roomSubtotalUsd, 2)}</td>
-                <td className="num">
-                  {formatPoints(pointsStay.totalPointsRedeemed)}
-                  {pointsStay.freeNightsApplied > 0
-                    ? ` (${pointsStay.paidPointNights} paid + ${pointsStay.freeNightsApplied} free)`
-                    : ''}
-                </td>
-              </tr>
-              <tr>
-                <td>Lodging Taxes ({hilton.taxRatePct.toFixed(1)}%)</td>
-                <td className="num">{formatUsd(cashStay.taxesUsd, 2)}</td>
-                <td className="num">$0.00</td>
-              </tr>
-              <tr>
-                <td>Property Resort / Destination Fees</td>
-                <td className="num">{formatUsd(cashStay.resortFeesUsd, 2)}</td>
-                <td className="num text-savings">$0.00 (Waived)</td>
-              </tr>
-              {pointsStay.grossHotelCashUsd > 0 ? (
-                <tr>
-                  <td>Award Incidentals / Non-Waived Taxes</td>
-                  <td className="num">$0.00</td>
-                  <td className="num">{formatUsd(pointsStay.grossHotelCashUsd, 2)}</td>
-                </tr>
-              ) : null}
-              <tr>
-                <td>Surpass Quarterly Statement Credit</td>
-                <td className="num text-savings">-{formatUsd(cashStay.surpassCreditAppliedUsd, 2)}</td>
-                <td className="num text-savings">-{formatUsd(pointsStay.surpassCreditAppliedUsd, 2)}</td>
-              </tr>
-              <tr className="subtotal-row">
-                <td>Post-Credit Hotel Cash Out-of-Pocket</td>
-                <td className="num">{formatUsd(cashStay.hotelCashAfterCreditUsd, 2)}</td>
-                <td className="num">{formatUsd(pointsStay.hotelCashAfterCreditUsd, 2)}</td>
-              </tr>
-              <tr>
-                <td>Points Earned ({multipliers.totalPerDollar}x on Cash Stay)</td>
-                <td className="num text-champagne">
-                  {formatPoints(cashStay.totalHotelPointsEarned)} (-
-                  {formatUsd(cashStay.hotelPointsEarnedValueUsd, 2)})
-                </td>
-                <td className="num text-champagne">
-                  {formatPoints(pointsStay.totalHotelPointsEarned)} (-
-                  {formatUsd(pointsStay.hotelPointsEarnedValueUsd, 2)})
-                </td>
-              </tr>
-              <tr>
-                <td>Points Redeemed Economic Value (@ {formatCpp(assumptions.pointValuationUsd)})</td>
-                <td className="num">$0.00</td>
-                <td className="num">+{formatUsd(pointsStay.pointsRedeemedValueUsd, 2)}</td>
-              </tr>
-              <tr>
-                <td>MyWay Daily F&amp;B / Breakfast Value</td>
-                <td className="num text-savings">-{formatUsd(cashStay.fnbCreditValueUsd, 2)}</td>
-                <td className="num text-savings">-{formatUsd(pointsStay.fnbCreditValueUsd, 2)}</td>
-              </tr>
-              <tr className="total-row">
-                <td>Economic Lodging Cost (Incl. Redeemed Pts)</td>
-                <td className="num">{formatUsd(cashStay.netEffectiveHotelCostUsd, 2)}</td>
-                <td className="num">{formatUsd(pointsStay.netEffectiveHotelCostUsd, 2)}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* 2026 Tier Progress & Surpass Milestones */}
-      <div className="grid-2">
-        <section className="sub-section">
-          <div className="sub-section-head">
-            <h3 className="sub-section-title">2026 Hilton Honors Qualification</h3>
-            <span className="sub-section-caption">
-              After Trip: <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
-            </span>
-          </div>
-
-          <div>
-            {tiersAndMilestones.tierChecks.map((check) => (
-              <div key={check.tier.id} className="hairline-progress-item">
-                <div className="hairline-progress-head tabular-nums">
-                  <span>
-                    <strong>{check.tier.name}</strong>{' '}
-                    <span style={{ color: 'var(--ink-secondary)', fontSize: '0.8125rem' }}>
-                      ({check.tier.nightsRequired}n{' '}
-                      {check.tier.requiresBothActivityAndSpend ? 'or' : '/'}{' '}
-                      {check.tier.staysRequired}s{' '}
-                      {check.tier.requiresBothActivityAndSpend ? 'AND' : 'or'}{' '}
-                      {formatUsd(check.tier.eligibleSpendRequired)})
-                    </span>
-                  </span>
-                  <span
-                    className={check.qualifiedAfterTrip ? 'text-savings' : ''}
-                    style={{
-                      fontWeight: check.qualifiedAfterTrip ? 600 : 400,
-                      color: check.qualifiedAfterTrip ? undefined : 'var(--ink-secondary)',
-                      textAlign: 'right',
-                    }}
-                  >
-                    {check.remainingText}
-                  </span>
-                </div>
-                <div className="hairline-progress-track">
-                  <div
-                    className={`hairline-progress-fill ${
-                      check.qualifiedAfterTrip ? 'savings' : ''
-                    }`}
-                    style={{ width: `${check.overallProgressPct.toFixed(1)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <p className="field-hint" style={{ margin: 0 }}>
-            Effective Jan 1, 2026: Base Points no longer qualify for status; rollover nights are
-            disabled ({tiersAndMilestones.rolloverNightsTo2027} carry into 2027). Diamond Reserve
-            requires both nights/stays AND $18,000 spend with no credit card shortcut.
-          </p>
-        </section>
-
-        <section className="sub-section">
-          <div className="sub-section-head">
-            <h3 className="sub-section-title">Amex Surpass Spend Milestones</h3>
-            <span className="sub-section-caption tabular-nums">
-              {spendBasisColumn.label} Surpass Spend: +
-              {formatUsd(tiersAndMilestones.tripSurpassSpendUsd)}
-            </span>
-          </div>
-
-          {tiersAndMilestones.surpassCalendarYearReset && tiersAndMilestones.surpassResetLabel ? (
-            <div
-              id="surpass-calendar-reset-banner"
-              className="editorial-note champagne tabular-nums"
-              style={{ padding: '0.6rem 0.85rem' }}
-            >
-              <strong>{tiersAndMilestones.surpassResetLabel}</strong>
-              <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                Trip departs in {tiersAndMilestones.tripDepartureYear} while YTD spend reflects{' '}
-                {tiersAndMilestones.ytdSpendYear} (
-                {formatUsd(tiersAndMilestones.recordedYtdSurpassSpendUsd)}). Calendar-year spend
-                resets Jan 1, {tiersAndMilestones.tripDepartureYear}, so{' '}
-                {tiersAndMilestones.tripDepartureYear} charges start from $0 YTD instead of adding
-                to {tiersAndMilestones.ytdSpendYear} spend.
-              </p>
-            </div>
-          ) : null}
-
-          <div>
-            <div className="hairline-progress-item">
-              <div className="hairline-progress-head tabular-nums">
-                <strong>$15,000 Free Night Reward</strong>
-                <span className={tiersAndMilestones.fnrMilestone.unlockedAfter ? 'text-savings' : ''}>
-                  {tiersAndMilestones.fnrMilestone.unlockedAfter
-                    ? 'Unlocked'
-                    : `${formatUsd(tiersAndMilestones.fnrMilestone.remainingAfterUsd)} remaining`}
-                </span>
-              </div>
-              <div className="hairline-progress-track">
-                <div
-                  className="hairline-progress-fill champagne"
-                  style={{ width: `${tiersAndMilestones.fnrMilestone.afterPct.toFixed(1)}%` }}
-                />
-                <div
-                  className="hairline-progress-fill before champagne"
-                  style={{ width: `${tiersAndMilestones.fnrMilestone.beforePct.toFixed(1)}%` }}
-                />
-              </div>
-              <span className="field-hint tabular-nums">
-                {tiersAndMilestones.surpassCalendarYearReset &&
-                tiersAndMilestones.surpassResetLabel ? (
-                  <>
-                    {tiersAndMilestones.surpassResetLabel} →{' '}
-                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} after trip (
-                    {spendBasisColumn.label})
-                  </>
-                ) : (
-                  <>
-                    {formatUsd(tiersAndMilestones.beforeSurpassSpend)} YTD (
-                    {tiersAndMilestones.ytdSpendYear}) →{' '}
-                    {formatUsd(tiersAndMilestones.afterSurpassSpend)} after trip (
-                    {spendBasisColumn.label})
-                  </>
-                )}
-              </span>
-            </div>
-
-            <div className="hairline-progress-item">
-              <div className="hairline-progress-head tabular-nums">
-                <strong>$40,000 Diamond Status Upgrade</strong>
-                <span
-                  className={
-                    tiersAndMilestones.diamondSpendMilestone.unlockedAfter ? 'text-savings' : ''
-                  }
-                >
-                  {tiersAndMilestones.diamondSpendMilestone.unlockedAfter
-                    ? 'Unlocked through next year'
-                    : `${formatUsd(tiersAndMilestones.diamondSpendMilestone.remainingAfterUsd)} remaining`}
-                </span>
-              </div>
-              <div className="hairline-progress-track">
-                <div
-                  className="hairline-progress-fill"
-                  style={{
-                    width: `${tiersAndMilestones.diamondSpendMilestone.afterPct.toFixed(1)}%`,
-                  }}
-                />
-                <div
-                  className="hairline-progress-fill before"
-                  style={{
-                    width: `${tiersAndMilestones.diamondSpendMilestone.beforePct.toFixed(1)}%`,
-                  }}
-                />
-              </div>
-              <span className="field-hint">
-                Upgrades to Diamond through the end of the next calendar year (100% stay bonus,
-                executive lounge access, premium Wi-Fi at select properties).
-              </span>
-            </div>
-          </div>
-
-          <div
-            className="paper-panel tabular-nums"
-            style={{
-              padding: '0.75rem 0.95rem',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.45rem',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '0.5rem',
-              }}
-            >
-              <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--ink-primary)' }}>
-                Airfare Payment Card
-              </span>
-              <div className="segmented" role="group" aria-label="Airfare payment card">
-                <button
-                  id="btn-airfare-card-aa"
-                  type="button"
-                  disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
-                  className={`seg-btn ${airfarePaymentCard === 'aa_card' ? 'active' : ''}`}
-                  style={{ padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
-                  onClick={() => onUpdateHilton({ airfarePaymentCard: 'aa_card' })}
-                >
-                  AA Card
-                </button>
-                <button
-                  id="btn-airfare-card-surpass"
-                  type="button"
-                  disabled={!hasSurpassActive || !hilton.payWithSurpassCard}
-                  className={`seg-btn ${airfarePaymentCard === 'surpass' ? 'active' : ''}`}
-                  style={{ padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}
-                  onClick={() => onUpdateHilton({ airfarePaymentCard: 'surpass' })}
-                >
-                  Surpass
-                </button>
-              </div>
-            </div>
-            <p className="field-hint" style={{ margin: 0 }}>
-              {excludedFnbFromCardUsd > 0
-                ? `Counts only charges posted to Surpass: excludes ${formatUsd(excludedFnbFromCardUsd)} in on-folio MyWay F&B credits, while keeping the full hotel charge before any $50/qtr Amex statement credit.`
-                : 'Counts only charges posted to Surpass: on-folio MyWay F&B credits are excluded, while the full hotel charge before any $50/qtr Amex statement credit still counts.'}{' '}
-              {spendBasisColumn.mode === 'drive'
-                ? 'Drive mode has no airfare; this toggle applies when a flight mode is active.'
-                : airfarePaymentCard === 'aa_card'
-                  ? `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to the AA card and excluded from Surpass milestone spend.`
-                  : `Airfare and airline bag/seat fees${activeAirfareChargesUsd > 0 ? ` (${formatUsd(activeAirfareChargesUsd)})` : ''} are billed to Surpass and counted toward milestones.`}
-            </p>
-          </div>
-
-          <div className="paper-panel tabular-nums" style={{ padding: '0.85rem 1rem' }}>
-            <div
-              style={{
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--ink-secondary)',
-                marginBottom: '0.45rem',
-              }}
-            >
-              Points Earned ({spendBasisColumn.label} + {hilton.bookingMode === 'points' ? 'Points' : 'Cash'})
-            </div>
-            <div className="foot-line">
-              <span>Hotel Base + Elite + Surpass 12x</span>
-              <span className="val">{formatPoints(hotel.activeStay.totalHotelPointsEarned)}</span>
-            </div>
-            <div className="foot-line">
-              <span>
-                Transport / Gas / Airfare Points
-                {spendBasisColumn.mode !== 'drive' && airfarePaymentCard === 'aa_card'
-                  ? ' (cost-neutral 3x est.)'
-                  : ''}
-              </span>
-              <span className="val">{formatPoints(spendBasisColumn.transportPointsEarned)}</span>
-            </div>
-            <div className="foot-line total">
-              <span>Total Trip Points Earned</span>
-              <span className="val text-champagne">
-                {formatPoints(spendBasisColumn.totalPointsEarned)} (
-                {formatUsd(spendBasisColumn.totalPointsEarnedValueUsd, 2)})
-              </span>
-            </div>
-          </div>
-        </section>
-      </div>
     </div>
   );
 }

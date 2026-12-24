@@ -276,6 +276,21 @@ export const HILTON_2026_BRANDS: HiltonBrandRule[] = [
     categoryLabel: '5x Reduced-Earn',
     ruleNote: '5 Base Pts/$1 · Complimentary bagel/coffee bar included',
   },
+
+  // 3 Base Points / $1 Extended-Stay Brands (2026)
+  {
+    id: 'livsmart_studios',
+    name: 'LivSmart Studios by Hilton',
+    basePointsPerDollar: 3,
+    defaultUsFnbCreditPerPerson: 0,
+    complimentaryBreakfastAllGuests: false,
+    categoryLabel: '3x Extended-Stay',
+    ruleNote: '3 Base Pts/$1 · +3,000 Bonus Points per 10 consecutive nights',
+    consecutiveNightBonus: {
+      everyNights: 10,
+      bonusPoints: 3000,
+    },
+  },
 ];
 
 export const AMEX_SURPASS_2026 = {
@@ -312,7 +327,8 @@ export function getHiltonBrandById(brandId: string): HiltonBrandRule {
 }
 
 const HILTON_BRAND_MATCHERS: Array<{ brandId: string; pattern: RegExp }> = [
-  // Check 5x reduced-earn brands FIRST before generic "Hilton"
+  // Check 3x and 5x reduced-earn brands FIRST before generic "Hilton"
+  { brandId: 'livsmart_studios', pattern: /\bliv\s*smart(?:\s*studios)?\b/i },
   { brandId: 'homewood_suites', pattern: /\bhomewood\s*suites\b/i },
   { brandId: 'home2_suites', pattern: /\bhome2\s*suites\b/i },
   { brandId: 'spark', pattern: /\bspark\s*(?:by\s*hilton)?\b/i },

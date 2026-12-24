@@ -43,3 +43,51 @@ export function formatCostPerHourSaved(costPerHour: number | null): string {
   if (costPerHour <= 0) return 'Lower net & faster';
   return `${formatUsd(costPerHour, 0)}/hr saved`;
 }
+
+const US_STATE_ABBRS = new Set([
+  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
+  'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
+  'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
+  'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
+  'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
+  'DC', 'PR', 'VI',
+]);
+
+function titleCaseSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return '';
+  if (/^\d{5}(?:-\d{4})?$/.test(trimmed)) return trimmed;
+  const upper = trimmed.toUpperCase();
+  if (US_STATE_ABBRS.has(upper)) return upper;
+
+  return trimmed
+    .split(/\s+/)
+    .map((word) => {
+      if (!word) return '';
+      if (US_STATE_ABBRS.has(word.toUpperCase()) && word.length === 2) {
+        return word.toUpperCase();
+      }
+      return word
+        .split('-')
+        .map((part) => {
+          if (!part) return '';
+          // Preserve intentional inner caps (e.g. "McLean") unless the word is all-lower or all-upper
+          const isUniformCase = part === part.toLowerCase() || part === part.toUpperCase();
+          if (!isUniformCase) return part;
+          return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+        })
+        .join('-');
+    })
+    .join(' ');
+}
+
+export function formatPlaceDisplay(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .split(',')
+    .map((seg) => titleCaseSegment(seg))
+    .filter(Boolean)
+    .join(', ');
+}

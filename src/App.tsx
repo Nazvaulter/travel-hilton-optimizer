@@ -1003,6 +1003,7 @@ export function App() {
             onCheckHotelRates={handleCheckHotelRates}
             onUpdateHilton={updateHilton}
             onApplyHotelProperty={applyLiveHotelProperty}
+            onUpdateAssumptions={updateAssumptions}
             onUpdateYtd={updateYtd}
           />
         ) : null}

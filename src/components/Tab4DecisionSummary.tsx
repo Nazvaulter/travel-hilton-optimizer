@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { buildCsvExport, buildTextSummary } from '../state/useOptimizerState';
 import type {
   FlightsApiResponse,
@@ -11,6 +11,7 @@ import {
   formatCostPerHourSaved,
   formatCpp,
   formatHours,
+  formatPlaceDisplay,
   formatPoints,
   formatUsd,
 } from '../utils/formatters';
@@ -46,13 +47,50 @@ export function Tab4DecisionSummary({
   onImportJson,
 }: Tab4DecisionSummaryProps) {
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+  const [showMathDrawer, setShowMathDrawer] = useState(false);
+  const [backupMenuOpen, setBackupMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!backupMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (backupMenuRef.current && !backupMenuRef.current.contains(event.target as Node)) {
+        setBackupMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setBackupMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [backupMenuOpen]);
 
   const { hotel, breakEven, tiersAndMilestones } = results;
   const driveCol = results.columns.drive;
   const budgetCol = results.columns.fly_budget;
   const standardCol = results.columns.fly_standard;
   const { chosenMode } = state;
+
+  const originDisplay = formatPlaceDisplay(state.trip.origin) || 'Origin';
+  const destinationDisplay = formatPlaceDisplay(state.trip.destination) || 'Destination';
+  const propertyDisplay = state.hilton.selectedPropertyName || hotel.brand.name;
+
+  const highestTierCheck = tiersAndMilestones.tierChecks.find(
+    (c) => c.tier.id === tiersAndMilestones.highestEarnedTierAfter.id,
+  );
+  const airfareOnSurpass =
+    state.hilton.hasSurpassCard &&
+    state.wallet.amexHiltonSurpass &&
+    state.hilton.payWithSurpassCard &&
+    state.hilton.airfarePaymentCard === 'surpass';
+
+  const hotelDeltaAbs = Math.abs(hotel.cashVsPointsNetDeltaUsd);
+  const pointsWinsHotel = hotel.cashVsPointsNetDeltaUsd >= 0;
 
   const slug = (state.trip.tripName || 'trip-optimizer')
     .toLowerCase()
@@ -82,19 +120,21 @@ export function Tab4DecisionSummary({
       await navigator.clipboard.writeText(text);
       setStatusFeedback('Copied side-by-side trip brief to clipboard.');
     } catch {
-      setStatusFeedback('Clipboard unavailable; use Export CSV or JSON instead.');
+      setStatusFeedback('Clipboard unavailable; use Backup / Data to export CSV or JSON.');
     }
   };
 
   const handleExportCsv = () => {
     const csv = buildCsvExport(state, results);
     downloadBlob(`${slug}-comparison.csv`, csv, 'text/csv;charset=utf-8');
+    setBackupMenuOpen(false);
     setStatusFeedback(`Exported ${slug}-comparison.csv.`);
   };
 
   const handleExportJson = () => {
     const json = JSON.stringify(state, null, 2);
     downloadBlob(`${slug}-scenario.json`, json, 'application/json;charset=utf-8');
+    setBackupMenuOpen(false);
     setStatusFeedback(`Exported ${slug}-scenario.json.`);
   };
 
@@ -114,40 +154,85 @@ export function Tab4DecisionSummary({
         <div style={{ flex: '1 1 420px' }}>
           <span className="section-eyebrow">Step 4 of 4 · Side-by-Side Decision Brief</span>
           <h2 id="summary-brief-headline" className="verdict-headline tabular-nums">
-            {state.trip.origin} to {state.trip.destination}
+            {originDisplay} to {destinationDisplay}
           </h2>
           <p className="section-deck tabular-nums">
             {state.trip.travelers}{' '}
             {state.trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} ·{' '}
             {state.trip.nights} {state.trip.nights === 1 ? 'night' : 'nights'} ·{' '}
-            {state.trip.roundTripMiles.toLocaleString()} mi RT ·{' '}
-            {state.hilton.selectedPropertyName || hotel.brand.name} (
+            {state.trip.roundTripMiles.toLocaleString()} mi RT · {propertyDisplay} (
             {state.hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'})
             {chosenMode ? ` · Selected: ${results.columns[chosenMode].label}` : ''}
           </p>
         </div>
 
-        <div className="no-print" style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-          <button id="btn-print-summary" type="button" className="btn btn-sm" onClick={() => window.print()}>
+        <div className="no-print summary-actions-bar">
+          <button
+            id="btn-print-summary"
+            type="button"
+            className="btn btn-sm"
+            onClick={() => window.print()}
+          >
             Print
           </button>
-          <button id="btn-copy-summary" type="button" className="btn btn-sm" onClick={handleCopySummary}>
-            Copy
-          </button>
-          <button id="btn-export-csv" type="button" className="btn btn-sm" onClick={handleExportCsv}>
-            Export CSV
-          </button>
-          <button id="btn-export-json" type="button" className="btn btn-sm" onClick={handleExportJson}>
-            Export JSON
-          </button>
           <button
-            id="btn-import-json"
+            id="btn-copy-summary"
             type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => fileInputRef.current?.click()}
+            className="btn btn-sm"
+            onClick={handleCopySummary}
           >
-            Import JSON
+            Copy Summary
           </button>
+
+          <div className="backup-dropdown" ref={backupMenuRef}>
+            <button
+              id="btn-backup-data"
+              type="button"
+              className="btn btn-sm backup-trigger"
+              aria-expanded={backupMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setBackupMenuOpen((prev) => !prev)}
+            >
+              <span>Backup / Data</span>
+              <span className={`backup-caret ${backupMenuOpen ? 'open' : ''}`} aria-hidden="true" />
+            </button>
+
+            {backupMenuOpen ? (
+              <div className="backup-dropdown-menu" role="menu" aria-label="Backup and Data">
+                <button
+                  id="btn-export-csv"
+                  type="button"
+                  role="menuitem"
+                  className="backup-menu-item"
+                  onClick={handleExportCsv}
+                >
+                  Export CSV
+                </button>
+                <button
+                  id="btn-export-json"
+                  type="button"
+                  role="menuitem"
+                  className="backup-menu-item"
+                  onClick={handleExportJson}
+                >
+                  Export JSON
+                </button>
+                <button
+                  id="btn-import-json"
+                  type="button"
+                  role="menuitem"
+                  className="backup-menu-item"
+                  onClick={() => {
+                    setBackupMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  Import JSON
+                </button>
+              </div>
+            ) : null}
+          </div>
+
           <input
             ref={fileInputRef}
             id="input-import-json"
@@ -161,90 +246,163 @@ export function Tab4DecisionSummary({
 
       {statusFeedback ? <div className="editorial-note savings">{statusFeedback}</div> : null}
 
-      {/* Neutral 3-Point Analytical Summary Deck */}
+      {/* Plain-English 3-Point Analytical Takeaways + Collapsible "Show the math" Drawer */}
       <section className="paper-panel">
         <span className="section-eyebrow" style={{ marginBottom: '0.6rem' }}>
           Analytical Takeaways (Neutral Tradeoff View)
         </span>
         <ol className="takeaway-deck tabular-nums">
           <li>
-            <strong>Out-of-Pocket &amp; Net Effective Totals:</strong> Drive is{' '}
-            <strong>{formatUsd(driveCol.postCreditCashOutOfPocketUsd)}</strong> post-credit cash (
-            {formatUsd(driveCol.netEffectiveCostUsd)} net); Fly Budget is{' '}
+            <strong>Out-of-Pocket Trip Cost:</strong> After hotel and dining credits, estimated
+            out-of-pocket cash is{' '}
+            <strong>{formatUsd(driveCol.postCreditCashOutOfPocketUsd)}</strong> to drive,{' '}
             {budgetCol.noMatchingFlightsLabel ? (
-              <strong>{budgetCol.noMatchingFlightsLabel}</strong>
+              <strong>{budgetCol.noMatchingFlightsLabel.toLowerCase()}</strong>
             ) : (
               <>
-                <strong>{formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}</strong> post-credit
-                cash ({formatUsd(budgetCol.netEffectiveCostUsd)} net)
+                <strong>{formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}</strong> to fly budget
               </>
             )}
-            ; Fly Standard is{' '}
+            , and{' '}
             {standardCol.noMatchingFlightsLabel ? (
-              <strong>{standardCol.noMatchingFlightsLabel}</strong>
+              <strong>{standardCol.noMatchingFlightsLabel.toLowerCase()}</strong>
             ) : (
               <>
-                <strong>{formatUsd(standardCol.postCreditCashOutOfPocketUsd)}</strong> post-credit
-                cash ({formatUsd(standardCol.netEffectiveCostUsd)} net)
+                <strong>{formatUsd(standardCol.postCreditCashOutOfPocketUsd)}</strong> to fly
+                standard
               </>
             )}
-            . All net figures reflect post-credit cash minus points earned value at{' '}
-            {formatCpp(state.assumptions.pointValuationUsd)}.
+            . Accounting for the value of points earned brings the three options to{' '}
+            {formatUsd(driveCol.netEffectiveCostUsd)},{' '}
+            {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.netEffectiveCostUsd)},
+            and{' '}
+            {standardCol.noMatchingFlightsLabel ? '—' : formatUsd(standardCol.netEffectiveCostUsd)}.
           </li>
           <li>
-            <strong>Hilton Honors &amp; Card Perks:</strong> Staying at{' '}
-            <strong>{state.hilton.selectedPropertyName || hotel.brand.name}</strong> (
-            {hotel.brand.basePointsPerDollar}x base · {hotel.multipliers.totalPerDollar}x cash stack
-            as {hotel.effectiveTier.name}). Cash stay economic total is{' '}
-            {formatUsd(hotel.cashStay.netEffectiveHotelCostUsd, 2)} vs.{' '}
-            {formatUsd(hotel.pointsStay.netEffectiveHotelCostUsd, 2)} on points (
-            {formatCpp(hotel.trueNetCppUsd)} true net CPP
+            <strong>Hotel Verdict (Cash vs. Points):</strong> At{' '}
+            <strong>{propertyDisplay}</strong>, paying cash comes to{' '}
+            <strong>{formatUsd(hotel.cashStay.netEffectiveHotelCostUsd)}</strong> total vs.{' '}
+            <strong>{formatUsd(hotel.pointsStay.netEffectiveHotelCostUsd)}</strong> using{' '}
+            {formatPoints(hotel.pointsStay.totalPointsRedeemed)} —{' '}
+            {hotelDeltaAbs < 0.5
+              ? 'roughly a tie between cash and points.'
+              : pointsWinsHotel
+                ? `redeeming points comes out ${formatUsd(hotelDeltaAbs)} lower.`
+                : `paying cash comes out ${formatUsd(hotelDeltaAbs)} lower.`}
             {hotel.pointsStay.freeNightsApplied > 0
-              ? `, ${hotel.pointsStay.freeNightsApplied} 5th-Night-Free night`
+              ? ` Includes ${hotel.pointsStay.freeNightsApplied} free award ${
+                  hotel.pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'
+                } via 5th Night Free.`
               : ''}
-            ).
           </li>
           <li>
-            <strong>Time &amp; Fare Thresholds:</strong> Drive requires{' '}
-            {formatHours(driveCol.totalTravelHours)}
-            {state.drive.includeEnRouteStop ? ' (+ 2 overnight stops, driving/rest hrs only)' : ''};{' '}
-            Fly Budget{' '}
-            {budgetCol.noMatchingFlightsLabel ? (
-              <>has {budgetCol.noMatchingFlightsLabel.toLowerCase()}</>
-            ) : (
-              <>
-                takes {formatHours(budgetCol.totalTravelHours)} (
-                {formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)})
-              </>
-            )}{' '}
-            and Fly Standard{' '}
-            {standardCol.noMatchingFlightsLabel ? (
-              <>has {standardCol.noMatchingFlightsLabel.toLowerCase()}</>
-            ) : (
-              <>
-                takes {formatHours(standardCol.totalTravelHours)} (
-                {formatCostPerHourSaved(standardCol.costPerHourSavedVsDrive)})
-              </>
-            )}
-            . Base fares equalizing net cost with Drive:{' '}
+            <strong>Time Tradeoff &amp; Break-Even Fare:</strong> Driving takes{' '}
+            <strong>{formatHours(driveCol.totalTravelHours)}</strong> round-trip
+            {state.drive.includeEnRouteStop ? ' (plus 2 overnight stops)' : ''}, compared with{' '}
+            {budgetCol.noMatchingFlightsLabel
+              ? budgetCol.noMatchingFlightsLabel.toLowerCase()
+              : formatHours(budgetCol.totalTravelHours)}{' '}
+            flying budget and{' '}
+            {standardCol.noMatchingFlightsLabel
+              ? standardCol.noMatchingFlightsLabel.toLowerCase()
+              : formatHours(standardCol.totalTravelHours)}{' '}
+            flying standard. Round-trip airfare would need to stay below{' '}
             <strong>
               {budgetCol.noMatchingFlightsLabel
-                ? 'N/A (no matching flights)'
+                ? 'N/A'
                 : breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
                   ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
-                  : 'N/A (fees exceed drive net)'}
+                  : 'N/A (fees exceed driving)'}
             </strong>{' '}
-            (Fly Budget) and{' '}
+            (budget) or{' '}
             <strong>
               {standardCol.noMatchingFlightsLabel
-                ? 'N/A (no matching flights)'
+                ? 'N/A'
                 : breakEven.flyStandardMaxRoundTripFarePerPerson !== null
                   ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
-                  : 'N/A (ground exceeds drive net)'}
+                  : 'N/A (ground exceeds driving)'}
             </strong>{' '}
-            (Fly Standard).
+            (standard) to match the net cost of driving.
           </li>
         </ol>
+
+        <div className="math-drawer-wrap no-print">
+          <button
+            id="btn-toggle-summary-math"
+            type="button"
+            className="disclosure-btn math-drawer-toggle"
+            aria-expanded={showMathDrawer}
+            onClick={() => setShowMathDrawer((prev) => !prev)}
+          >
+            {showMathDrawer ? '- Hide the math' : '+ Show the math'}
+          </button>
+
+          {showMathDrawer ? (
+            <div id="summary-math-drawer" className="math-drawer tabular-nums">
+              <div className="math-drawer-grid">
+                <div className="math-drawer-block">
+                  <span className="math-drawer-label">Post-Credit vs. Net Effective Accounting</span>
+                  <p className="math-drawer-text">
+                    Net Effective Cost = Post-Credit Cash minus earned points valued at{' '}
+                    <strong>{formatCpp(state.assumptions.pointValuationUsd)}</strong> (time value
+                    is never mixed into dollar totals). Drive: Gross{' '}
+                    {formatUsd(driveCol.grossCashOutOfPocketUsd)} → Post-Credit{' '}
+                    {formatUsd(driveCol.postCreditCashOutOfPocketUsd)} → Net{' '}
+                    {formatUsd(driveCol.netEffectiveCostUsd)}. Fly Budget:{' '}
+                    {budgetCol.noMatchingFlightsLabel
+                      ? budgetCol.noMatchingFlightsLabel
+                      : `Gross ${formatUsd(budgetCol.grossCashOutOfPocketUsd)} → Post-Credit ${formatUsd(budgetCol.postCreditCashOutOfPocketUsd)} → Net ${formatUsd(budgetCol.netEffectiveCostUsd)}`}
+                    . Fly Standard:{' '}
+                    {standardCol.noMatchingFlightsLabel
+                      ? standardCol.noMatchingFlightsLabel
+                      : `Gross ${formatUsd(standardCol.grossCashOutOfPocketUsd)} → Post-Credit ${formatUsd(standardCol.postCreditCashOutOfPocketUsd)} → Net ${formatUsd(standardCol.netEffectiveCostUsd)}`}
+                    .
+                  </p>
+                </div>
+
+                <div className="math-drawer-block">
+                  <span className="math-drawer-label">Hilton Loyalty Stack &amp; Point Yield</span>
+                  <p className="math-drawer-text">
+                    {hotel.brand.name}:{' '}
+                    <strong>{hotel.brand.basePointsPerDollar}x base</strong> +{' '}
+                    <strong>{hotel.multipliers.eliteBonusPerDollar}x</strong>{' '}
+                    {hotel.effectiveTier.shortName} bonus (pre-tax eligible stay) +{' '}
+                    <strong>{hotel.multipliers.surpassPerDollar}x</strong> Surpass direct (total
+                    hotel card charge) ={' '}
+                    <strong>{hotel.multipliers.totalPerDollar}x cash stack</strong>. Redemption
+                    yield: <strong>{formatCpp(hotel.headlineCppUsd)}</strong> headline CPP /{' '}
+                    <strong>{formatCpp(hotel.trueNetCppUsd)}</strong> true net CPP (after
+                    forgone cash-stay points and credits).
+                    {hotel.resortFeeSavingsOnPointsUsd > 0
+                      ? ` Points stay waives ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in resort fees.`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="math-drawer-block">
+                  <span className="math-drawer-label">Airfare Card &amp; Time-Saved Rate</span>
+                  <p className="math-drawer-text">
+                    Airfare billing:{' '}
+                    <strong>
+                      {airfareOnSurpass
+                        ? 'Amex Surpass (3x points & counted toward spend milestones)'
+                        : 'AA Card (0 Surpass points on airfare & excluded from Surpass spend)'}
+                    </strong>
+                    . Cost per hour saved vs. driving: Fly Budget{' '}
+                    {budgetCol.noMatchingFlightsLabel
+                      ? '—'
+                      : formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)}
+                    ; Fly Standard{' '}
+                    {standardCol.noMatchingFlightsLabel
+                      ? '—'
+                      : formatCostPerHourSaved(standardCol.costPerHourSavedVsDrive)}
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </section>
 
       {/* Compact Time Trade-Off Card */}
@@ -420,7 +578,7 @@ export function Tab4DecisionSummary({
                 </td>
               </tr>
               <tr>
-                <td>Points Earned &amp; Value</td>
+                <td>Redeemable Points Earned &amp; Value</td>
                 <td className="num text-champagne">
                   {formatPoints(driveCol.totalPointsEarned)} (-
                   {formatUsd(driveCol.totalPointsEarnedValueUsd, 2)})
@@ -478,10 +636,34 @@ export function Tab4DecisionSummary({
                 </td>
               </tr>
               <tr>
-                <td>2026 Hilton Status After Trip</td>
+                <td>{tiersAndMilestones.tripCheckoutYear} Hilton Status After Trip</td>
                 <td className="num" colSpan={3}>
-                  {tiersAndMilestones.highestEarnedTierAfter.name} ({tiersAndMilestones.afterNights} nights,{' '}
-                  {tiersAndMilestones.afterStays} stays, {formatUsd(tiersAndMilestones.afterEligibleSpend)} eligible spend)
+                  <div>
+                    <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
+                    {highestTierCheck?.surpassBadge ? (
+                      <>
+                        {' '}
+                        <span className="tier-status-badge">{highestTierCheck.surpassBadge}</span>
+                      </>
+                    ) : null}{' '}
+                    <span className="field-hint">
+                      (Stay activity: {tiersAndMilestones.afterNights} nights,{' '}
+                      {tiersAndMilestones.afterStays}{' '}
+                      {tiersAndMilestones.afterStays === 1 ? 'stay' : 'stays'},{' '}
+                      {formatUsd(tiersAndMilestones.afterEligibleSpend)} Hilton eligible spend)
+                    </span>
+                  </div>
+                  {tiersAndMilestones.hiltonCalendarYearReset ||
+                  tiersAndMilestones.surpassCalendarYearReset ? (
+                    <div className="field-hint" style={{ marginTop: '0.25rem' }}>
+                      {tiersAndMilestones.hiltonCalendarYearReset
+                        ? `${tiersAndMilestones.tripCheckoutYear} trip reset: Hilton nights, stays, and Hilton eligible spend start from 0 on Jan 1, ${tiersAndMilestones.tripCheckoutYear} (0 rollover nights from ${tiersAndMilestones.ytdSpendYear}).`
+                        : ''}
+                      {tiersAndMilestones.surpassCalendarYearReset
+                        ? ` Amex Surpass card spend also resets to $0 on Jan 1, ${tiersAndMilestones.tripDepartureYear}.`
+                        : ''}
+                    </div>
+                  ) : null}
                 </td>
               </tr>
               <tr>

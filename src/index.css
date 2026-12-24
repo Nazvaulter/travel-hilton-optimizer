@@ -1901,6 +1901,180 @@ select {
   line-height: 1.5;
 }
 
+/* Tab 4 Quiet Backup / Data Dropdown */
+.summary-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.backup-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.backup-trigger {
+  color: var(--ink-secondary);
+  border-color: var(--rule-hairline);
+  background-color: var(--bg-paper);
+}
+
+.backup-trigger:hover {
+  color: var(--ink-primary);
+  border-color: var(--rule-strong);
+}
+
+.backup-caret {
+  display: inline-block;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-1px);
+  margin-left: 0.15rem;
+  transition: transform 0.15s ease;
+}
+
+.backup-caret.open {
+  transform: rotate(-135deg) translateY(-1px);
+}
+
+.backup-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(18, 18, 18, 0.08);
+  padding: 0.25rem 0;
+}
+
+.backup-menu-item {
+  border: none;
+  background: transparent;
+  padding: 0.5rem 0.85rem;
+  text-align: left;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.backup-menu-item:hover {
+  background-color: var(--bg-paper);
+  color: var(--hilton-navy);
+}
+
+/* Tab 4 Collapsible "Show the math" Drawer */
+.math-drawer-wrap {
+  margin-top: 0.85rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.math-drawer-toggle {
+  font-size: 0.8125rem;
+}
+
+.math-drawer {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.math-drawer-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.math-drawer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.math-drawer-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.math-drawer-text {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.math-drawer-text strong {
+  color: var(--ink-primary);
+}
+
+/* Tab 3 Plain-English Verdict, 3-Bucket Reference & Surpass Tier Badge */
+.verdict-callout {
+  border-left: 3px solid var(--hilton-navy);
+}
+
+.bucket-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.bucket-legend-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  padding: 0.75rem 0.85rem;
+  background-color: var(--bg-paper);
+  border-top: 1px solid var(--rule-editorial);
+  border-bottom: 1px solid var(--rule-hairline);
+}
+
+.bucket-legend-eyebrow {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.bucket-legend-val {
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.bucket-legend-desc {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.tier-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--accent-savings);
+  border-radius: 2px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent-savings);
+  background-color: var(--bg-canvas);
+  white-space: nowrap;
+}
+
 /* Tab 4 Compact Time Trade-Off Card */
 .time-tradeoff-head {
   display: flex;
@@ -2142,7 +2316,8 @@ select {
       calc(0.75rem + env(safe-area-inset-left, 0px));
   }
   .grid-2,
-  .hotel-picker-grid {
+  .hotel-picker-grid,
+  .bucket-legend-grid {
     grid-template-columns: 1fr;
   }
 
@@ -2202,11 +2377,21 @@ select {
     touch-action: manipulation;
   }
   .btn-link,
-  .pair-track-link {
+  .pair-track-link,
+  .disclosure-btn,
+  .backup-menu-item {
     min-height: 44px;
     display: inline-flex;
     align-items: center;
     touch-action: manipulation;
+  }
+  .backup-dropdown-menu {
+    left: 0;
+    right: auto;
+    min-width: 180px;
+  }
+  .backup-menu-item {
+    width: 100%;
   }
   .desktop-only-label {
     display: none;

@@ -358,7 +358,7 @@ export interface LiveHotelProperty {
   name: string;
   brandId: string;
   brandName: string;
-  basePointsPerDollar: 10 | 5;
+  basePointsPerDollar: 10 | 5 | 3;
   nightlyRateUsd: number;
   totalStayUsd?: number | null;
   overallRating?: number | null;
@@ -432,11 +432,16 @@ export interface RouteApiResponse {
 export interface HiltonBrandRule {
   id: string;
   name: string;
-  basePointsPerDollar: 10 | 5;
+  basePointsPerDollar: 10 | 5 | 3;
   defaultUsFnbCreditPerPerson: number;
   complimentaryBreakfastAllGuests: boolean;
   categoryLabel: string;
   ruleNote: string;
+  consecutiveNightBonus?: {
+    everyNights: number;
+    bonusPoints: number;
+  };
+  excludesAwardFolioEarn?: boolean;
 }
 
 export interface HiltonTierRule {
@@ -473,6 +478,7 @@ export interface HotelStayValuation {
   eligibleBaseSpendUsd: number;
   basePointsEarned: number;
   eliteBonusPointsEarned: number;
+  brandBonusPointsEarned: number;
   surpassCardPointsEarned: number;
   totalHotelPointsEarned: number;
   hotelPointsEarnedValueUsd: number;
@@ -555,6 +561,7 @@ export interface TierStatusCheck {
   staysProgressPct: number;
   spendProgressPct: number;
   overallProgressPct: number;
+  surpassBadge: string | null;
   remainingText: string;
 }
 
@@ -565,6 +572,12 @@ export interface TierAndMilestoneSummary {
   afterStays: number;
   beforeEligibleSpend: number;
   afterEligibleSpend: number;
+  recordedYtdNights: number;
+  recordedYtdStays: number;
+  recordedYtdEligibleSpend: number;
+  tripCheckoutYear: number;
+  hiltonCalendarYearReset: boolean;
+  hiltonResetLabel: string | null;
   beforeSurpassSpend: number;
   afterSurpassSpend: number;
   tripSurpassSpendUsd: number;
