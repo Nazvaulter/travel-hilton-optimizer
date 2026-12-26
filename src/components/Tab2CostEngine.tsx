@@ -10,6 +10,10 @@ import {
   buildGoogleFlightsUrl,
   buildGoogleMapsRouteUrl,
 } from '../services/deepLinks';
+import {
+  resolveFlightTierSelection,
+  type FlightTierSelectionSummary,
+} from '../state/useOptimizerState';
 import type {
   CarrierId,
   DriveInputs,
@@ -35,6 +39,7 @@ import {
 import {
   findLowestNetColumn,
   formatCompactTradeoffLabel,
+  formatDriveBreakdownLine,
   formatEachWayHours,
 } from '../utils/timeContext';
 import { NumericInput } from './NumericInput';
@@ -42,7 +47,9 @@ import { NumericInput } from './NumericInput';
 interface Tab2CostEngineProps {
   state: OptimizerState;
   results: OptimizerResults;
+  flightSelection?: FlightTierSelectionSummary;
   flightsData: FlightsApiResponse | null;
+  nonstopFallbackBanner?: string | null;
   flightsLoading: boolean;
   quotaNotice?: SerpQuotaExceededPayload | null;
   canSearchNonstopOnly: boolean;
@@ -51,6 +58,7 @@ interface Tab2CostEngineProps {
   activeModeTab: TravelModeId;
   onSelectModeTab: (mode: TravelModeId) => void;
   onChooseMode: (mode: TravelModeId) => void;
+  onSwitchToStandard?: () => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
@@ -58,7 +66,7 @@ interface Tab2CostEngineProps {
   onApplyFlightItinerary: (
     bucket: 'budget' | 'standard',
     itinerary: LiveFlightItinerary,
-    options?: { slotNotice?: string | null },
+    options?: { slotNotice?: string | null; isOneStopFallback?: boolean },
   ) => void;
   onGoToTab: (tab: 'setup' | 'hilton' | 'summary') => void;
 }
@@ -92,7 +100,9 @@ function formatShortTimestamp(iso?: string | null): string | null {
 export function Tab2CostEngine({
   state,
   results,
+  flightSelection: providedSelection,
   flightsData,
+  nonstopFallbackBanner,
   flightsLoading,
   quotaNotice,
   canSearchNonstopOnly,
@@ -101,6 +111,7 @@ export function Tab2CostEngine({
   activeModeTab,
   onSelectModeTab,
   onChooseMode,
+  onSwitchToStandard,
   onUpdateTrip,
   onUpdateDrive,
   onUpdateFlyBudget,
@@ -115,6 +126,24 @@ export function Tab2CostEngine({
   const maxStops = normalizeMaxStops(trip.maxStops);
   const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const { columns, columnOrder } = results;
+  const flightSelection = providedSelection ?? resolveFlightTierSelection(results, chosenMode);
+  const bothFlightsValid =
+    !columns.fly_budget.noMatchingFlightsLabel && !columns.fly_standard.noMatchingFlightsLabel;
+  const showLowerNetTag =
+    bothFlightsValid && Math.abs(flightSelection.budgetExtraOverStandardNetUsd) > 0.5;
+  const budgetMoreExpensiveAmountLabel =
+    flightSelection.budgetMoreExpensiveAmountUsd >= 0.5
+      ? formatUsd(flightSelection.budgetMoreExpensiveAmountUsd, 0)
+      : formatUsd(flightSelection.budgetMoreExpensiveAmountUsd, 2);
+  const driveBreakdownLine = formatDriveBreakdownLine(columns.drive);
+  const handleSwitchToStandard = () => {
+    if (onSwitchToStandard) {
+      onSwitchToStandard();
+    } else {
+      if (chosenMode !== 'fly_standard') onChooseMode('fly_standard');
+      onSelectModeTab('fly_standard');
+    }
+  };
 
   const { originIata, destIata } = useMemo(() => {
     let oIata = trip.originAirportIata;
@@ -214,10 +243,13 @@ export function Tab2CostEngine({
       }
       return parts.length > 0 ? parts.join(' + ') : '$0 tolls/park';
     }
-    if (col.checkedBagWaiverLabel) {
-      return `${col.checkedBagWaiverLabel}`;
-    }
-    return `${formatUsd(col.ancillaryFeesUsd)} bags/seats`;
+    const bagsUsd = col.lines
+      .filter((l) => l.key === 'carry_on' || l.key === 'checked_bag')
+      .reduce((sum, l) => sum + l.amountUsd, 0);
+    const seatsUsd = col.lines
+      .filter((l) => l.key === 'seat_fees' || l.key === 'preferred_seat')
+      .reduce((sum, l) => sum + l.amountUsd, 0);
+    return `Base ${formatUsd(col.baseTransportUsd)} + Bags ${formatUsd(bagsUsd)} + Seats ${formatUsd(seatsUsd)}`;
   };
 
   const renderLedgerReconciliation = (col: typeof driveCol) => (
@@ -372,8 +404,13 @@ export function Tab2CostEngine({
                       bucket,
                       it,
                       bucket === 'budget'
-                        ? { slotNotice: it.isUlcc ? null : slotNotice }
-                        : undefined,
+                        ? {
+                            slotNotice: it.isUlcc ? null : slotNotice,
+                            isOneStopFallback: maxStops === 0 && it.stops === 1,
+                          }
+                        : {
+                            isOneStopFallback: maxStops === 0 && it.stops === 1,
+                          },
                     )
                   }
                 >
@@ -577,6 +614,16 @@ export function Tab2CostEngine({
           </div>
         </div>
 
+        {nonstopFallbackBanner ? (
+          <div
+            id="compare-nonstop-fallback-banner"
+            className="editorial-note tabular-nums"
+            style={{ marginBottom: '0.65rem', padding: '0.55rem 0.85rem' }}
+          >
+            {nonstopFallbackBanner}
+          </div>
+        ) : null}
+
         {flightsDatesMismatch ? (
           <div
             id="compare-stale-flights-banner"
@@ -643,15 +690,29 @@ export function Tab2CostEngine({
             <tr>
               <th className="matrix-metric-col">Comparison</th>
               {columnOrder.map((col) => {
-                const isChosen = chosenMode === col.mode;
+                const isExplicitChosen = chosenMode === col.mode;
+                const isHighlighted =
+                  isExplicitChosen ||
+                  (chosenMode === null && flightSelection.effectiveSelectedMode === col.mode);
+                const isLowerNetFlight =
+                  showLowerNetTag &&
+                  col.mode !== 'drive' &&
+                  flightSelection.lowerNetFlightMode === col.mode;
                 return (
                   <th
                     key={col.mode}
                     id={`matrix-head-${col.mode}`}
-                    className={`matrix-mode-col ${isChosen ? 'chosen' : ''}`}
+                    className={`matrix-mode-col ${isHighlighted ? 'chosen' : ''}`}
                   >
                     <span className="matrix-col-title">{col.label}</span>
-                    {isChosen ? <span className="matrix-chosen-pill">CHOSEN</span> : null}
+                    <span className="matrix-head-pills">
+                      {isLowerNetFlight ? (
+                        <span className="matrix-lower-net-pill">Lower Net</span>
+                      ) : null}
+                      {isExplicitChosen ? (
+                        <span className="matrix-chosen-pill">CHOSEN</span>
+                      ) : null}
+                    </span>
                   </th>
                 );
               })}
@@ -677,11 +738,26 @@ export function Tab2CostEngine({
                       {col.budgetSlotNotice}
                     </div>
                   ) : null}
+                  {col.mode === 'fly_budget' && flightSelection.budgetMoreExpensive ? (
+                    <div id="budget-more-expensive-notice" className="budget-alert-inline">
+                      <span>
+                        Costs {budgetMoreExpensiveAmountLabel} more than Standard after bags/seats
+                      </span>
+                      <button
+                        id="btn-switch-to-standard"
+                        type="button"
+                        className="btn-link budget-switch-btn"
+                        onClick={handleSwitchToStandard}
+                      >
+                        Switch to Standard
+                      </button>
+                    </div>
+                  ) : null}
                 </td>
               ))}
             </tr>
             <tr>
-              <td className="matrix-metric-label">Gross Cash</td>
+              <td className="matrix-metric-label">Gross Cash (RT total)</td>
               <td id="drive-gross-total" className="matrix-num">
                 {formatUsd(driveCol.grossCashOutOfPocketUsd)}
               </td>
@@ -697,7 +773,7 @@ export function Tab2CostEngine({
               </td>
             </tr>
             <tr className="matrix-subtotal-row">
-              <td className="matrix-metric-label">Post-Credit Cash</td>
+              <td className="matrix-metric-label">Post-Credit Cash (RT total)</td>
               <td id="drive-cash-total" className="matrix-num">
                 {formatUsd(driveCol.postCreditCashOutOfPocketUsd)}
               </td>
@@ -713,17 +789,42 @@ export function Tab2CostEngine({
               </td>
             </tr>
             <tr className="matrix-net-row">
-              <td className="matrix-metric-label">Net Effective Cost</td>
+              <td className="matrix-metric-label">Net Effective Cost (RT total)</td>
               <td id="drive-net-total" className="matrix-num matrix-hero-num">
-                {formatUsd(driveCol.netEffectiveCostUsd)}
+                <div>{formatUsd(driveCol.netEffectiveCostUsd)}</div>
+                {trip.travelers === 2 ? (
+                  <div className="matrix-sub-note">
+                    {formatUsd(driveCol.netEffectiveCostUsd / 2)}/ea
+                  </div>
+                ) : null}
               </td>
               <td id="budget-net-total" className="matrix-num matrix-hero-num">
-                {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.netEffectiveCostUsd)}
+                {budgetCol.noMatchingFlightsLabel ? (
+                  '—'
+                ) : (
+                  <>
+                    <div>{formatUsd(budgetCol.netEffectiveCostUsd)}</div>
+                    {trip.travelers === 2 ? (
+                      <div className="matrix-sub-note">
+                        {formatUsd(budgetCol.netEffectiveCostUsd / 2)}/ea
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </td>
               <td id="standard-net-total" className="matrix-num matrix-hero-num">
-                {standardCol.noMatchingFlightsLabel
-                  ? '—'
-                  : formatUsd(standardCol.netEffectiveCostUsd)}
+                {standardCol.noMatchingFlightsLabel ? (
+                  '—'
+                ) : (
+                  <>
+                    <div>{formatUsd(standardCol.netEffectiveCostUsd)}</div>
+                    {trip.travelers === 2 ? (
+                      <div className="matrix-sub-note">
+                        {formatUsd(standardCol.netEffectiveCostUsd / 2)}/ea
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </td>
             </tr>
             <tr>
@@ -741,8 +842,18 @@ export function Tab2CostEngine({
                 const compactTradeoff = formatCompactTradeoffLabel(col, lowestNetCol, driveCol);
                 return (
                   <td key={col.mode} className="matrix-num">
-                    <div>{formatHours(col.totalTravelHours)}</div>
-                    <div className="matrix-sub-note">{formatEachWayHours(col.totalTravelHours)}</div>
+                    <div>
+                      {col.mode === 'drive'
+                        ? `${formatHours(col.totalTravelHours)} RT`
+                        : `${formatHours(col.totalTravelHours)} RT door-to-door`}
+                    </div>
+                    {col.mode === 'drive' && driveBreakdownLine ? (
+                      <div id="drive-time-breakdown-line" className="matrix-sub-note">
+                        {driveBreakdownLine}
+                      </div>
+                    ) : (
+                      <div className="matrix-sub-note">{formatEachWayHours(col.totalTravelHours)}</div>
+                    )}
                     {col.mode === 'drive' && drive.includeEnRouteStop ? (
                       <div className="matrix-sub-note">
                         + 2 overnight stops (driving/rest hrs only)
@@ -762,19 +873,20 @@ export function Tab2CostEngine({
               })}
             </tr>
             <tr>
-              <td className="matrix-metric-label">Bags / Parking</td>
+              <td className="matrix-metric-label">Fare + Bags + Seats / Road</td>
               {columnOrder.map((col) => (
                 <td key={col.mode} className="matrix-num">
                   {col.noMatchingFlightsLabel ? (
                     <span>—</span>
                   ) : (
-                    <span
-                      className={
-                        col.checkedBagWaiverLabel ? 'text-savings' : ''
-                      }
-                    >
-                      {summarizeBagAndParking(col)}
-                    </span>
+                    <>
+                      <div>{summarizeBagAndParking(col)}</div>
+                      {col.checkedBagWaiverLabel ? (
+                        <div className="matrix-sub-note text-savings">
+                          {col.checkedBagWaiverLabel}
+                        </div>
+                      ) : null}
+                    </>
                   )}
                 </td>
               ))}
@@ -1150,6 +1262,16 @@ export function Tab2CostEngine({
                   )}
                 </div>
 
+                {driveBreakdownLine ? (
+                  <div
+                    id="drive-details-breakdown-line"
+                    className="field-hint tabular-nums"
+                    style={{ padding: '0.45rem 0', borderBottom: '1px solid var(--rule-hairline)' }}
+                  >
+                    {driveBreakdownLine}
+                  </div>
+                ) : null}
+
                 <div className="rate-links-stack">
                   <a
                     id="link-google-maps-route"
@@ -1173,6 +1295,33 @@ export function Tab2CostEngine({
               </>
             ) : activeModeTab === 'fly_budget' ? (
               <>
+                {flightSelection.budgetMoreExpensive ? (
+                  <div
+                    id="budget-detail-more-expensive-notice"
+                    className="editorial-note champagne tabular-nums"
+                    style={{
+                      marginBottom: '0.85rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.5rem 0.85rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      Costs {budgetMoreExpensiveAmountLabel} more than Standard after bags/seats
+                    </span>
+                    <button
+                      id="btn-detail-switch-to-standard"
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleSwitchToStandard}
+                    >
+                      Switch to Standard
+                    </button>
+                  </div>
+                ) : null}
+
                 {renderLiveItineraryPicker(
                   'budget',
                   flightsData?.budgetItineraries ?? [],

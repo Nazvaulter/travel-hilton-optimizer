@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { detectHiltonBrandFromPropertyName } from '../src/constants/hilton2026.ts';
 import type { HotelsApiResponse, LiveHotelProperty } from '../src/types/optimizer.ts';
+import { matchHiltonProperty } from '../src/utils/hiltonPropertyMatcher.ts';
 import { getQueryParams, sendJson } from './_lib/http.ts';
 import {
   checkSerpApiQuota,
@@ -17,6 +17,7 @@ interface SerpApiHotelRateBlock {
 
 interface SerpApiHotelProperty {
   name?: string;
+  type?: string;
   link?: string;
   overall_rating?: number;
   reviews?: number;
@@ -181,8 +182,9 @@ export async function queryHotelsProxy(params: {
     rawProps.forEach((prop, idx) => {
       const name = prop.name?.trim();
       if (!name) return;
-      const brand = detectHiltonBrandFromPropertyName(name);
-      if (!brand) return;
+      const hiltonMatch = matchHiltonProperty({ name, type: prop.type });
+      if (!hiltonMatch.isHilton || !hiltonMatch.brand) return;
+      const brand = hiltonMatch.brand;
 
       const perNightBeforeTax = Number(prop.rate_per_night?.extracted_before_taxes_fees);
       const perNightLowest = Number(prop.rate_per_night?.extracted_lowest);

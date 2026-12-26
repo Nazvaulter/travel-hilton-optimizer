@@ -15,7 +15,7 @@ import {
   getCachedLiveFlights,
   refreshLiveTripData,
 } from './services/liveDataClient';
-import { useOptimizerState } from './state/useOptimizerState';
+import { resolveFlightTierSelection, useOptimizerState } from './state/useOptimizerState';
 import type {
   FlexibleFlightScanResult,
   FlightsApiResponse,
@@ -36,9 +36,8 @@ import {
   filterItinerariesByStopCap,
   formatMaxStopsLabel,
   formatNoMatchingFlightsLabel,
-  maxStopsToSerpApiStops,
   normalizeMaxStops,
-  selectBudgetAndStandardSlots,
+  selectFlightsWithNonstopFallback,
 } from './utils/flightStopFilter';
 
 const Tab1TripSetup = lazy(() =>
@@ -138,6 +137,7 @@ export function App() {
   const {
     state,
     setChosenMode,
+    selectChosenMode,
     updateWallet,
     updateTrip,
     updateAssumptions,
@@ -428,7 +428,13 @@ export function App() {
       );
     }
 
-    const slots = selectBudgetAndStandardSlots(rawPool, maxStops, DEFAULT_MAX_DURATION_MINUTES);
+    const slots = selectFlightsWithNonstopFallback({
+      itineraries: rawPool,
+      maxStops,
+      originIata: state.trip.originAirportIata,
+      destIata: state.trip.destAirportIata,
+      maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
+    });
     const baseResp =
       flightsData?.status === 'ok'
         ? flightsData
@@ -439,7 +445,10 @@ export function App() {
     const effectiveFlightsData: FlightsApiResponse | null = baseResp
       ? {
           ...baseResp,
-          stops: maxStops === 0 && nonstopFlightsData?.status === 'ok' ? 1 : autoSerpStops,
+          stops:
+            maxStops === 0 && nonstopFlightsData?.status === 'ok' && !slots.usedOneStopFallback
+              ? 1
+              : autoSerpStops,
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
           budgetSlotNotice: slots.budgetSlotNotice,
           budgetItineraries: slots.budgetItineraries,
@@ -472,10 +481,12 @@ export function App() {
       const sameBudget =
         current.flyBudget.selectedItineraryId === slots.selectedBudget.id &&
         current.flyBudget.roundTripFarePerPerson === slots.selectedBudget.farePerPersonUsd &&
-        (current.flyBudget.slotNotice ?? null) === (slots.budgetSlotNotice ?? null);
+        (current.flyBudget.slotNotice ?? null) === (slots.budgetSlotNotice ?? null) &&
+        Boolean(current.flyBudget.isOneStopFallback) === slots.usedOneStopFallback;
       if (!sameBudget) {
         applyLiveFlightItinerary('budget', slots.selectedBudget, {
           slotNotice: slots.budgetSlotNotice,
+          isOneStopFallback: slots.usedOneStopFallback,
         });
       }
     }
@@ -487,9 +498,12 @@ export function App() {
     ) {
       const sameStandard =
         current.flyStandard.selectedItineraryId === slots.selectedStandard.id &&
-        current.flyStandard.roundTripFarePerPerson === slots.selectedStandard.farePerPersonUsd;
+        current.flyStandard.roundTripFarePerPerson === slots.selectedStandard.farePerPersonUsd &&
+        Boolean(current.flyStandard.isOneStopFallback) === slots.usedOneStopFallback;
       if (!sameStandard) {
-        applyLiveFlightItinerary('standard', slots.selectedStandard);
+        applyLiveFlightItinerary('standard', slots.selectedStandard, {
+          isOneStopFallback: slots.usedOneStopFallback,
+        });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -613,6 +627,7 @@ export function App() {
     async (originIata: string, destIata: string) => {
       const current = stateRef.current;
       const activeMaxStops = normalizeMaxStops(current.trip.maxStops);
+      const pairSerpStops: SerpApiStopsParam = activeMaxStops === 2 ? 3 : 2;
       const pairKey = `${originIata}->${destIata}`;
       const emptyKey = `${pairKey}|s${activeMaxStops}`;
       setCheckingPairKeys((prev) => (prev.includes(pairKey) ? prev : [...prev, pairKey]));
@@ -624,7 +639,7 @@ export function App() {
           returnDate: current.trip.endDate,
           adults: current.trip.travelers,
           travelClass: 1,
-          stops: maxStopsToSerpApiStops(activeMaxStops),
+          stops: pairSerpStops,
           maxDurationMinutes: DEFAULT_MAX_DURATION_MINUTES,
         });
         if (resp.status === 'quota_reached' || resp.code === 'WEEKLY_QUOTA_REACHED') {
@@ -712,7 +727,21 @@ export function App() {
         nsArr,
       );
     }
-    return filterItinerariesByStopCap(out, maxStops, DEFAULT_MAX_DURATION_MINUTES);
+    if (maxStops === 0) {
+      const nonstopOnly = filterItinerariesByStopCap(out, 0, DEFAULT_MAX_DURATION_MINUTES);
+      if (nonstopOnly.length > 0) {
+        return { itineraries: nonstopOnly, effectivePairMaxStops: 0 as MaxStopsOption };
+      }
+      const oneStopFallback = filterItinerariesByStopCap(out, 1, DEFAULT_MAX_DURATION_MINUTES);
+      if (oneStopFallback.length > 0) {
+        return { itineraries: oneStopFallback, effectivePairMaxStops: 1 as MaxStopsOption };
+      }
+      return { itineraries: [] as LiveFlightItinerary[], effectivePairMaxStops: 0 as MaxStopsOption };
+    }
+    return {
+      itineraries: filterItinerariesByStopCap(out, maxStops, DEFAULT_MAX_DURATION_MINUTES),
+      effectivePairMaxStops: maxStops,
+    };
   }, [pairFlightsData, checkedPairItineraries, flightsData, nonstopFlightsData, maxStops]);
 
   const results = useMemo(() => {
@@ -770,6 +799,11 @@ export function App() {
       columnOrder: [rawResults.columns.drive, nextBudget, nextStandard],
     };
   }, [rawResults, effectiveFlightsSelection, maxStops, state.flyBudget.fareSource, state.flyStandard.fareSource]);
+
+  const flightSelection = useMemo(
+    () => resolveFlightTierSelection(results, state.chosenMode),
+    [results, state.chosenMode],
+  );
 
   const activeCheckedEmptyPairs = useMemo(() => {
     const suffix = `|s${maxStops}`;
@@ -1027,6 +1061,7 @@ export function App() {
         quotaStatus={quotaStatus}
         state={state}
         results={results}
+        flightSelection={flightSelection}
       />
 
       <PwaInstallBanner />
@@ -1051,7 +1086,9 @@ export function App() {
               hasCachedHotels={Boolean(hotelsData && hotelsData.status === 'ok')}
               onQuotaExceeded={recordQuotaExceeded}
               onSyncQuota={syncQuotaReadout}
-              pairRankItineraries={combinedPairItineraries}
+              pairRankItineraries={combinedPairItineraries.itineraries}
+              pairRankMaxStops={combinedPairItineraries.effectivePairMaxStops}
+              nonstopFallbackBanner={effectiveFlightsSelection.slots.fallbackBanner}
               pairRankLoading={pairFlightsLoading}
               pairRankConfigured={
                 pairFlightsData?.configured ??
@@ -1089,7 +1126,9 @@ export function App() {
             <Tab2CostEngine
               state={state}
               results={results}
+              flightSelection={flightSelection}
               flightsData={effectiveFlightsSelection.effectiveFlightsData}
+              nonstopFallbackBanner={effectiveFlightsSelection.slots.fallbackBanner}
               flightsLoading={flightsLoading}
               quotaNotice={quotaNotice}
               canSearchNonstopOnly={canSearchNonstopOnly}
@@ -1098,6 +1137,10 @@ export function App() {
               activeModeTab={activeCompareModeTab}
               onSelectModeTab={setActiveCompareModeTab}
               onChooseMode={setChosenMode}
+              onSwitchToStandard={() => {
+                selectChosenMode('fly_standard');
+                setActiveCompareModeTab('fly_standard');
+              }}
               onUpdateTrip={updateTrip}
               onUpdateDrive={updateDrive}
               onUpdateFlyBudget={updateFlyBudget}

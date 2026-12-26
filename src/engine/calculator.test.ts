@@ -11,6 +11,7 @@ import {
   calculateOptimizerResults,
   getHiltonPerDollarMultipliers,
 } from './calculator';
+import { formatDriveBreakdownLine } from '../utils/timeContext';
 
 function cloneDefaultState(): OptimizerState {
   return structuredClone(DEFAULT_OPTIMIZER_STATE);
@@ -826,5 +827,51 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     const fiveNight = structuredClone(fourNightDiamond);
     fiveNight.trip.nights = 5;
     expect(calculateHotelStayEvaluation(fiveNight).showFifthNightNudge).toBe(false);
+  });
+
+  it('exposes driveHighwayMinutes and driveBufferMinutes (RT and per-way) and formats the 1-line highway/buffer split', () => {
+    // Audit scenario: Bristol Township, PA -> Bluffton, SC (~1,453 mi RT, OSRM ~28.1h RT + 15m/3h rest = 30h 27m RT)
+    const osrmState = cloneDefaultState();
+    osrmState.trip.roundTripMiles = 1453;
+    osrmState.drive.autoCalcHoursFromSpeed = false;
+    osrmState.drive.manualDrivingHoursRT = 28.1;
+    osrmState.drive.autoRestStops = true;
+    osrmState.drive.restStopMinutesPer3Hours = 15;
+
+    const osrmDrive = calculateOptimizerResults(osrmState).columns.drive;
+    expect(osrmDrive.driveHighwayMinutes).toBe(1686); // 28h 06m
+    expect(osrmDrive.driveBufferMinutes).toBe(141); // 2h 21m
+    expect(osrmDrive.driveHighwayMinutes! + osrmDrive.driveBufferMinutes!).toBe(1827); // 30h 27m
+    expect(osrmDrive.driveHighwayMinutesPerWay).toBe(843);
+    expect(osrmDrive.driveBufferMinutesPerWay).toBe(71);
+    expect(formatDriveBreakdownLine(osrmDrive)).toBe(
+      '~28h 06m highway + ~2h 21m stops/traffic buffer · ~15h 13m each way',
+    );
+
+    // Pure highway speed mode: 1,453 mi / 65 mph = ~22h 21m highway + ~1h 52m stops/traffic buffer
+    const speedState = cloneDefaultState();
+    speedState.trip.roundTripMiles = 1453;
+    speedState.drive.autoCalcHoursFromSpeed = true;
+    speedState.drive.avgSpeedMph = 65;
+    speedState.drive.autoRestStops = true;
+    speedState.drive.restStopMinutesPer3Hours = 15;
+
+    const speedDrive = calculateOptimizerResults(speedState).columns.drive;
+    expect(speedDrive.driveHighwayMinutes).toBe(1341); // 22h 21m
+    expect(speedDrive.driveBufferMinutes).toBe(112); // 1h 52m
+    expect(speedDrive.driveHighwayMinutesPerWay).toBe(671);
+    expect(speedDrive.driveBufferMinutesPerWay).toBe(56);
+    expect(formatDriveBreakdownLine(speedDrive)).toBe(
+      '~22h 21m highway + ~1h 52m stops/traffic buffer · ~12h 07m each way',
+    );
+
+    // Manual 0 rest buffer yields 0m buffer cleanly
+    const noRestState = structuredClone(speedState);
+    noRestState.drive.autoRestStops = false;
+    noRestState.drive.restStopHoursRT = 0;
+    const noRestDrive = calculateOptimizerResults(noRestState).columns.drive;
+    expect(noRestDrive.driveBufferMinutes).toBe(0);
+    expect(noRestDrive.driveBufferMinutesPerWay).toBe(0);
+    expect(formatDriveBreakdownLine(noRestDrive)).toContain('+ ~0m stops/traffic buffer');
   });
 });

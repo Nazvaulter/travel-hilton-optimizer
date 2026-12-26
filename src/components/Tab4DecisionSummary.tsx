@@ -15,6 +15,8 @@ import {
   formatPoints,
   formatUsd,
 } from '../utils/formatters';
+import { matchHiltonProperty } from '../utils/hiltonPropertyMatcher';
+import { buildAnalyticalTakeaways } from '../utils/summaryTakeaways';
 import { buildTimeTradeoffRow, findLowestNetColumn } from '../utils/timeContext';
 
 interface Tab4DecisionSummaryProps {
@@ -79,6 +81,14 @@ export function Tab4DecisionSummary({
   const originDisplay = formatPlaceDisplay(state.trip.origin) || 'Origin';
   const destinationDisplay = formatPlaceDisplay(state.trip.destination) || 'Destination';
   const propertyDisplay = state.hilton.selectedPropertyName || hotel.brand.name;
+  const takeaways = buildAnalyticalTakeaways(state, results);
+  const nonHiltonWarning = (() => {
+    const rawName = state.hilton.selectedPropertyName?.trim();
+    if (!rawName || state.hilton.selectedPropertySource === 'tier_preset') return null;
+    const check = matchHiltonProperty({ name: rawName });
+    if (check.isHilton) return null;
+    return `Note: "${rawName}" does not appear to be a participating Hilton Honors property. Your entered rate is preserved, but Hilton points and status benefits apply only to participating Hilton hotels.`;
+  })();
 
   const highestTierCheck = tiersAndMilestones.tierChecks.find(
     (c) => c.tier.id === tiersAndMilestones.highestEarnedTierAfter.id,
@@ -245,6 +255,12 @@ export function Tab4DecisionSummary({
 
       {statusFeedback ? <div className="editorial-note savings">{statusFeedback}</div> : null}
 
+      {nonHiltonWarning ? (
+        <div id="summary-non-hilton-warning" className="editorial-note champagne">
+          {nonHiltonWarning}
+        </div>
+      ) : null}
+
       {/* Plain-English 3-Point Analytical Takeaways + Collapsible "Show the math" Drawer */}
       <section className="paper-panel">
         <span className="section-eyebrow" style={{ marginBottom: '0.6rem' }}>
@@ -252,30 +268,7 @@ export function Tab4DecisionSummary({
         </span>
         <ol className="takeaway-deck tabular-nums">
           <li>
-            <strong>Out-of-Pocket Trip Cost:</strong> After hotel and dining credits, estimated
-            out-of-pocket cash is{' '}
-            <strong>{formatUsd(driveCol.postCreditCashOutOfPocketUsd)}</strong> to drive,{' '}
-            {budgetCol.noMatchingFlightsLabel ? (
-              <strong>{budgetCol.noMatchingFlightsLabel.toLowerCase()}</strong>
-            ) : (
-              <>
-                <strong>{formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}</strong> to fly budget
-              </>
-            )}
-            , and{' '}
-            {standardCol.noMatchingFlightsLabel ? (
-              <strong>{standardCol.noMatchingFlightsLabel.toLowerCase()}</strong>
-            ) : (
-              <>
-                <strong>{formatUsd(standardCol.postCreditCashOutOfPocketUsd)}</strong> to fly
-                standard
-              </>
-            )}
-            . Accounting for the value of points earned brings the three options to{' '}
-            {formatUsd(driveCol.netEffectiveCostUsd)},{' '}
-            {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.netEffectiveCostUsd)},
-            and{' '}
-            {standardCol.noMatchingFlightsLabel ? '—' : formatUsd(standardCol.netEffectiveCostUsd)}.
+            <strong>Total Trip Cost (Drive vs. Fly — RT):</strong> {takeaways.totalTripCostText}
           </li>
           <li>
             <strong>Hotel Verdict (Cash vs. Points):</strong>{' '}
@@ -294,33 +287,13 @@ export function Tab4DecisionSummary({
               : ''}
           </li>
           <li>
-            <strong>Time Tradeoff &amp; Break-Even Fare:</strong> Driving takes{' '}
-            <strong>{formatHours(driveCol.totalTravelHours)}</strong> round-trip
-            {state.drive.includeEnRouteStop ? ' (plus 2 overnight stops)' : ''}, compared with{' '}
-            {budgetCol.noMatchingFlightsLabel
-              ? budgetCol.noMatchingFlightsLabel.toLowerCase()
-              : formatHours(budgetCol.totalTravelHours)}{' '}
-            flying budget and{' '}
-            {standardCol.noMatchingFlightsLabel
-              ? standardCol.noMatchingFlightsLabel.toLowerCase()
-              : formatHours(standardCol.totalTravelHours)}{' '}
-            flying standard. Round-trip airfare would need to stay below{' '}
-            <strong>
-              {budgetCol.noMatchingFlightsLabel
-                ? 'N/A'
-                : breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
-                  ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
-                  : 'N/A (fees exceed driving)'}
-            </strong>{' '}
-            (budget) or{' '}
-            <strong>
-              {standardCol.noMatchingFlightsLabel
-                ? 'N/A'
-                : breakEven.flyStandardMaxRoundTripFarePerPerson !== null
-                  ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
-                  : 'N/A (ground exceeds driving)'}
-            </strong>{' '}
-            (standard) to match the net cost of driving.
+            <strong>Time Tradeoff (Is Flying Worth It?):</strong>{' '}
+            <span id="summary-time-tradeoff-main">{takeaways.timeTradeoffMainLine}</span>
+            {takeaways.timeTradeoffGutCheckLine ? (
+              <div id="summary-time-gut-check" className="takeaway-gut-check">
+                {takeaways.timeTradeoffGutCheckLine}
+              </div>
+            ) : null}
           </li>
         </ol>
 
@@ -378,15 +351,33 @@ export function Tab4DecisionSummary({
                 </div>
 
                 <div className="math-drawer-block">
-                  <span className="math-drawer-label">Airfare Card &amp; Time-Saved Rate</span>
+                  <span className="math-drawer-label">
+                    Break-Even Airfare, Airfare Card &amp; Time-Saved Rate
+                  </span>
                   <p className="math-drawer-text">
-                    Airfare billing:{' '}
+                    Break-even RT airfare to match driving net cost: Fly Budget{' '}
+                    <strong>
+                      {budgetCol.noMatchingFlightsLabel
+                        ? 'N/A'
+                        : breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
+                          ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
+                          : 'N/A (fees exceed driving)'}
+                    </strong>
+                    ; Fly Standard{' '}
+                    <strong>
+                      {standardCol.noMatchingFlightsLabel
+                        ? 'N/A'
+                        : breakEven.flyStandardMaxRoundTripFarePerPerson !== null
+                          ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
+                          : 'N/A (ground exceeds driving)'}
+                    </strong>
+                    . Airfare billing:{' '}
                     <strong>
                       {airfareOnSurpass
                         ? 'Amex Surpass (3x points & counted toward spend milestones)'
                         : 'AA Card (0 Surpass points on airfare & excluded from Surpass spend)'}
                     </strong>
-                    . Cost per hour saved vs. driving: Fly Budget{' '}
+                    . Cost per hour saved vs. driving (combined): Fly Budget{' '}
                     {budgetCol.noMatchingFlightsLabel
                       ? '—'
                       : formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)}
@@ -619,18 +610,20 @@ export function Tab4DecisionSummary({
               <tr>
                 <td>Door-to-Door Travel Time</td>
                 <td className="num">
-                  {formatHours(driveCol.totalTravelHours)}
+                  {formatHours(driveCol.totalTravelHours)} RT
                   {state.drive.includeEnRouteStop ? (
                     <div className="field-hint">+ 2 overnight stops (driving/rest hrs only)</div>
                   ) : null}
                 </td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel ? '—' : formatHours(budgetCol.totalTravelHours)}
+                  {budgetCol.noMatchingFlightsLabel
+                    ? '—'
+                    : `${formatHours(budgetCol.totalTravelHours)} RT door-to-door`}
                 </td>
                 <td className="num">
                   {standardCol.noMatchingFlightsLabel
                     ? '—'
-                    : formatHours(standardCol.totalTravelHours)}
+                    : `${formatHours(standardCol.totalTravelHours)} RT door-to-door`}
                 </td>
               </tr>
               <tr>

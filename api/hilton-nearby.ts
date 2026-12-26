@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  detectHiltonBrandFromPropertyName,
   getHiltonBrandById,
   getHiltonHotelTierForBrand,
 } from '../src/constants/hilton2026.ts';
 import { haversineMiles, resolveLocalPlaceFallback } from '../src/data/usAirports.ts';
+import { matchHiltonProperty } from '../src/utils/hiltonPropertyMatcher.ts';
 import type {
   NearbyHiltonProperty,
   NearbyHiltonsApiResponse,
@@ -471,8 +471,12 @@ async function queryGooglePlacesNearby(params: {
       const name = place.displayName?.text?.trim();
       if (!name) continue;
 
-      const brand = detectHiltonBrandFromPropertyName(name);
-      if (!brand) continue;
+      const hiltonMatch = matchHiltonProperty({
+        name,
+        type: place.primaryTypeDisplayName?.text,
+      });
+      if (!hiltonMatch.isHilton || !hiltonMatch.brand) continue;
+      const brand = hiltonMatch.brand;
 
       const pLat = place.location?.latitude;
       const pLng = place.location?.longitude;
@@ -557,8 +561,11 @@ async function queryOverpassNearbyHiltons(params: {
       const name = tags.name?.trim() || tags.brand?.trim();
       if (!name) continue;
 
-      const brand = detectHiltonBrandFromPropertyName(`${name} ${tags.brand ?? ''}`);
-      if (!brand) continue;
+      const hiltonMatch = matchHiltonProperty({
+        name: `${name} ${tags.brand ?? ''}`.trim(),
+      });
+      if (!hiltonMatch.isHilton || !hiltonMatch.brand) continue;
+      const brand = hiltonMatch.brand;
 
       const pLat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
       const pLng = typeof el.lon === 'number' ? el.lon : el.center?.lon;

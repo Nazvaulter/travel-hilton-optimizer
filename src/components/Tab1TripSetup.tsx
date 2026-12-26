@@ -28,6 +28,7 @@ import type {
   GlobalAssumptions,
   HiltonStayInputs,
   LiveFlightItinerary,
+  MaxStopsOption,
   OptimizerState,
   SerpQuotaExceededPayload,
   SerpQuotaStatusResponse,
@@ -78,6 +79,8 @@ interface Tab1TripSetupProps {
   onQuotaExceeded: (payload: SerpQuotaExceededPayload) => void;
   onSyncQuota: (forceRefresh?: boolean) => Promise<void>;
   pairRankItineraries: LiveFlightItinerary[];
+  pairRankMaxStops?: MaxStopsOption;
+  nonstopFallbackBanner?: string | null;
   pairRankLoading: boolean;
   pairRankConfigured: boolean;
   checkingPairKeys: string[];
@@ -91,7 +94,7 @@ interface Tab1TripSetupProps {
   onApplyFlightItinerary: (
     bucket: 'budget' | 'standard',
     itinerary: LiveFlightItinerary,
-    options?: { slotNotice?: string | null },
+    options?: { slotNotice?: string | null; isOneStopFallback?: boolean },
   ) => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
@@ -116,6 +119,8 @@ export function Tab1TripSetup({
   onQuotaExceeded,
   onSyncQuota,
   pairRankItineraries,
+  pairRankMaxStops,
+  nonstopFallbackBanner,
   pairRankLoading,
   pairRankConfigured,
   checkingPairKeys,
@@ -198,6 +203,7 @@ export function Tab1TripSetup({
   const activeOriginIata = originCorrelation.selectedIata;
   const activeDestIata = destCorrelation.selectedIata;
 
+  const effectivePairMaxStops = pairRankMaxStops ?? maxStops;
   const pairRankResult = useMemo(
     () =>
       rankAirportPairs({
@@ -205,9 +211,17 @@ export function Tab1TripSetup({
         destMatches: destNearestAirports.slice(0, 3),
         itineraries: pairRankItineraries,
         state,
-        maxStops,
+        maxStops: effectivePairMaxStops,
+        checkedEmptyPairs,
       }),
-    [originNearestAirports, destNearestAirports, pairRankItineraries, state, maxStops],
+    [
+      originNearestAirports,
+      destNearestAirports,
+      pairRankItineraries,
+      state,
+      effectivePairMaxStops,
+      checkedEmptyPairs,
+    ],
   );
 
   const visiblePairRows = showAllPairs ? pairRankResult.allRows : pairRankResult.topRows;
@@ -221,7 +235,9 @@ export function Tab1TripSetup({
     if (row.bestItinerary) {
       const bucket =
         row.bestItinerary.isUlcc || row.bestItinerary.isBasicEconomy ? 'budget' : 'standard';
-      onApplyFlightItinerary(bucket, row.bestItinerary);
+      onApplyFlightItinerary(bucket, row.bestItinerary, {
+        isOneStopFallback: maxStops === 0 && row.bestItinerary.stops === 1,
+      });
     }
   };
 
@@ -673,6 +689,16 @@ export function Tab1TripSetup({
                   <span className="field-hint">Max 15h/leg · excludes 3+ stops</span>
                 )}
               </div>
+            </div>
+          ) : null}
+
+          {nonstopFallbackBanner ? (
+            <div
+              id="setup-nonstop-fallback-banner"
+              className="editorial-note"
+              style={{ gridColumn: '1 / -1', padding: '0.55rem 0.85rem' }}
+            >
+              {nonstopFallbackBanner}
             </div>
           ) : null}
 

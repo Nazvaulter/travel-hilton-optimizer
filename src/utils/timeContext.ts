@@ -35,6 +35,33 @@ export function formatEachWayHours(totalRoundTripHours: number): string {
   return `~${h}h ${String(m).padStart(2, '0')}m/way`;
 }
 
+export function formatMinutesAsHoursMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(Number.isFinite(totalMinutes) ? totalMinutes : 0));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m}m`;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+/**
+ * Plain 1-line drive time split:
+ * e.g. "~28h 06m highway + ~2h 21m stops/traffic buffer · ~15h 14m each way"
+ */
+export function formatDriveBreakdownLine(driveCol: TravelModeResult): string | null {
+  if (driveCol.mode !== 'drive') return null;
+  if (
+    typeof driveCol.driveHighwayMinutes !== 'number' ||
+    typeof driveCol.driveBufferMinutes !== 'number'
+  ) {
+    return null;
+  }
+  const highwayLabel = formatMinutesAsHoursMinutes(driveCol.driveHighwayMinutes);
+  const bufferLabel = formatMinutesAsHoursMinutes(driveCol.driveBufferMinutes);
+  const eachWayMinutes = Math.round((Math.max(0, driveCol.totalTravelHours) / 2) * 60);
+  const eachWayLabel = formatMinutesAsHoursMinutes(eachWayMinutes);
+  return `~${highwayLabel} highway + ~${bufferLabel} stops/traffic buffer · ~${eachWayLabel} each way`;
+}
+
 export function getStaySharePct(totalRoundTripHours: number, nights: number): number {
   const safeNights = Math.max(1, Math.round(Number.isFinite(nights) ? nights : 1));
   const safeHours = Math.max(0, Number.isFinite(totalRoundTripHours) ? totalRoundTripHours : 0);
