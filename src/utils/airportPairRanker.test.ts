@@ -70,6 +70,7 @@ describe('airportPairRanker', () => {
   it('scores Est. Door-to-Door Total with wallet airline bag waivers and extra airport drive cost', () => {
     const state = createDefaultOptimizerState();
     state.trip.travelers = 2;
+    state.trip.maxStops = 1;
     state.assumptions.useIrsStandardRate = false;
     state.assumptions.gasPricePerGallon = 3.0;
     state.assumptions.vehicleMpg = 30; // $0.10/mi
@@ -165,6 +166,7 @@ describe('airportPairRanker', () => {
   it('merges Lowest & Fastest badge when the same pair wins both and adds Best Nonstop', () => {
     const state = createDefaultOptimizerState();
     state.trip.travelers = 1;
+    state.trip.maxStops = 1;
     state.flyStandard.includeCheckedBags = false;
 
     const origins = [makeAirportMatch('HHH', 10), makeAirportMatch('SAV', 30)];
@@ -305,5 +307,78 @@ describe('airportPairRanker', () => {
 
     const kona = correlateCityToNearbyAirports({ query: 'Kailua-Kona, HI' });
     expect(kona.nearestAirports[0].airport.iata).toBe('KOA');
+  });
+
+  it('demotes unflyable airport pairs (e.g. TTN -> HHH) underneath flyable pairs while keeping them accessible in allRows', () => {
+    const state = createDefaultOptimizerState();
+    state.trip.travelers = 2;
+    state.trip.maxStops = 0;
+
+    // Closest pair is TTN -> HHH (0 matching flights), while PHL -> SAV and EWR -> SAV have nonstop flights
+    const origins = [
+      makeAirportMatch('TTN', 12),
+      makeAirportMatch('PHL', 35),
+      makeAirportMatch('EWR', 55),
+    ];
+    const dests = [
+      makeAirportMatch('HHH', 10),
+      makeAirportMatch('SAV', 32),
+      makeAirportMatch('CHS', 90),
+    ];
+
+    const itineraries: LiveFlightItinerary[] = [
+      makeItinerary({
+        id: 'phl-sav-ns',
+        departureAirportId: 'PHL',
+        arrivalAirportId: 'SAV',
+        stops: 0,
+        stopsLabel: 'Nonstop',
+        oneWayDurationMinutes: 120,
+        totalPartyFareUsd: 480,
+        farePerPersonUsd: 240,
+      }),
+      makeItinerary({
+        id: 'ewr-sav-ns',
+        departureAirportId: 'EWR',
+        arrivalAirportId: 'SAV',
+        stops: 0,
+        stopsLabel: 'Nonstop',
+        oneWayDurationMinutes: 130,
+        totalPartyFareUsd: 520,
+        farePerPersonUsd: 260,
+      }),
+      makeItinerary({
+        id: 'phl-chs-ns',
+        departureAirportId: 'PHL',
+        arrivalAirportId: 'CHS',
+        stops: 0,
+        stopsLabel: 'Nonstop',
+        oneWayDurationMinutes: 115,
+        totalPartyFareUsd: 560,
+        farePerPersonUsd: 280,
+      }),
+    ];
+
+    const ranked = rankAirportPairs({
+      originMatches: origins,
+      destMatches: dests,
+      itineraries,
+      state,
+      maxStops: 0,
+      checkedEmptyPairs: ['TTN->HHH'],
+    });
+
+    // topRows must contain ONLY flyable pairs — unflyable TTN->HHH is demoted out of topRows
+    expect(ranked.topRows).toHaveLength(3);
+    expect(ranked.topRows.every((r) => r.estDoorToDoorTotalUsd !== null)).toBe(true);
+    expect(ranked.topRows.some((r) => r.pairKey === 'TTN->HHH')).toBe(false);
+
+    // allRows keeps all 9 pairs accessible, with flyable pairs sorted strictly ahead of unflyable pairs
+    expect(ranked.allRows).toHaveLength(9);
+    const firstUnpricedIdx = ranked.allRows.findIndex((r) => r.estDoorToDoorTotalUsd === null);
+    expect(firstUnpricedIdx).toBe(3);
+    expect(ranked.allRows.some((r) => r.pairKey === 'TTN->HHH')).toBe(true);
+    // Confirmed-empty TTN->HHH is demoted to the bottom underneath unchecked pairs
+    expect(ranked.allRows[ranked.allRows.length - 1].pairKey).toBe('TTN->HHH');
   });
 });

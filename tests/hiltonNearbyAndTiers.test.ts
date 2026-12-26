@@ -13,6 +13,10 @@ import {
   getHiltonBrandById,
   getHiltonHotelTierForBrand,
 } from '../src/constants/hilton2026.ts';
+import {
+  matchHiltonProperty,
+  shouldShowTierEstimateSanityHint,
+} from '../src/utils/hiltonPropertyMatcher.ts';
 
 describe('Hilton 2026 4-Tier Brand Cash & Points Defaults + Earn Rates', () => {
   it('maps every Hilton brand to one of the 4 hotel tiers with exact cash midpoints and points ranges', () => {
@@ -84,6 +88,50 @@ describe('Hilton 2026 4-Tier Brand Cash & Points Defaults + Earn Rates', () => {
       'waldorf_astoria',
     );
     expect(detectHiltonBrandFromPropertyName('Marriott Downtown Allentown')).toBeNull();
+  });
+
+  it('rejects non-Hilton Hilton Head rentals/resorts in shared matcher and triggers tier-estimate sanity hint only on midpoint defaults outside 0.25c-1.20c', () => {
+    // Non-Hilton Hilton Head properties must fail matchHiltonProperty
+    expect(matchHiltonProperty({ name: 'Hilton Head Beach & Tennis Resort' }).isHilton).toBe(false);
+    expect(matchHiltonProperty({ name: '2BR Oceanfront Condo in Hilton Head Island' }).isHilton).toBe(false);
+    expect(matchHiltonProperty({ name: 'The Westin Hilton Head Island Resort & Spa' }).isHilton).toBe(false);
+    expect(matchHiltonProperty({ name: 'Vacation Rental near Hilton Garden Inn' }).isHilton).toBe(false);
+    expect(
+      matchHiltonProperty({ name: 'Hilton Garden Inn Hilton Head', type: 'vacation rental' }).isHilton,
+    ).toBe(false);
+
+    // Real Hilton properties in Hilton Head pass
+    expect(
+      matchHiltonProperty({ name: 'Hilton Beachfront Resort & Spa Hilton Head Island' }).brand?.id,
+    ).toBe('hilton');
+    expect(matchHiltonProperty({ name: 'Hilton Garden Inn Hilton Head' }).brand?.id).toBe(
+      'hilton_garden_inn',
+    );
+    expect(matchHiltonProperty({ name: 'Home2 Suites by Hilton Hilton Head' }).brand?.id).toBe(
+      'home2_suites',
+    );
+
+    // Tier-estimate sanity hint triggers ONLY on brand-tier midpoint defaults when CPP <0.25c or >1.20c
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 45000, impliedCppUsd: 0.0021, nightlyCashRate: 110 }),
+    ).toBe(true);
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 67500, impliedCppUsd: 0.0135, nightlyCashRate: 950 }),
+    ).toBe(true);
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 120000, impliedCppUsd: 0.0018, nightlyCashRate: 240 }),
+    ).toBe(true);
+    // Normal CPP on a midpoint does NOT trigger
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 45000, impliedCppUsd: 0.0042, nightlyCashRate: 190 }),
+    ).toBe(false);
+    // Custom (non-midpoint) points rate NEVER triggers even at extreme CPP
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 50000, impliedCppUsd: 0.0015, nightlyCashRate: 90 }),
+    ).toBe(false);
+    expect(
+      shouldShowTierEstimateSanityHint({ pointsPerNight: 40000, impliedCppUsd: 0.015, nightlyCashRate: 650 }),
+    ).toBe(false);
   });
 });
 

@@ -529,8 +529,15 @@ const HILTON_BRAND_MATCHERS: Array<{ brandId: string; pattern: RegExp }> = [
 export function detectHiltonBrandFromPropertyName(propertyName: string): HiltonBrandRule | null {
   const normalized = propertyName.trim();
   if (!normalized) return null;
+  // Strip geographic place-name false positives (e.g., "Hilton Head" / "Hilton Head Island")
+  // before testing brand patterns so non-Hilton resorts/condos in Hilton Head do not falsely match.
+  const withoutGeoFalsePositives = normalized
+    .replace(/\bhilton\s+head(?:\s+island)?\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutGeoFalsePositives) return null;
   for (const matcher of HILTON_BRAND_MATCHERS) {
-    if (matcher.pattern.test(normalized)) {
+    if (matcher.pattern.test(withoutGeoFalsePositives)) {
       return getHiltonBrandById(matcher.brandId);
     }
   }

@@ -195,11 +195,13 @@ export function rankAirportPairs(params: {
   itineraries: LiveFlightItinerary[];
   state: OptimizerState;
   maxStops?: MaxStopsOption;
+  checkedEmptyPairs?: string[];
 }): AirportPairRankResult {
   const origins = params.originMatches.slice(0, 3);
   const dests = params.destMatches.slice(0, 3);
   const activeMaxStops = normalizeMaxStops(params.maxStops ?? params.state.trip.maxStops);
   const eligibleItineraries = filterItinerariesByStopCap(params.itineraries, activeMaxStops);
+  const emptySet = new Set(params.checkedEmptyPairs ?? []);
 
   if (origins.length === 0 || dests.length === 0) {
     return { topRows: [], allRows: [], pricedPairCount: 0, missingPairCount: 0 };
@@ -299,7 +301,8 @@ export function rankAirportPairs(params: {
     }
   }
 
-  // Sort allRows: priced pairs by Est. Door-to-Door Total ascending, then unpriced by extra miles
+  // Sort allRows: pairs with matching flights strictly ahead of unflyable/unpriced pairs;
+  // within unpriced pairs, demote confirmed-empty pairs underneath unchecked pairs, then by extra miles.
   allRows.sort((a, b) => {
     if (a.estDoorToDoorTotalUsd !== null && b.estDoorToDoorTotalUsd !== null) {
       if (a.estDoorToDoorTotalUsd !== b.estDoorToDoorTotalUsd) {
@@ -309,6 +312,9 @@ export function rankAirportPairs(params: {
     }
     if (a.estDoorToDoorTotalUsd !== null) return -1;
     if (b.estDoorToDoorTotalUsd !== null) return 1;
+    const aEmpty = emptySet.has(a.pairKey) ? 1 : 0;
+    const bEmpty = emptySet.has(b.pairKey) ? 1 : 0;
+    if (aEmpty !== bEmpty) return aEmpty - bEmpty;
     return a.extraOneWayMiles - b.extraOneWayMiles;
   });
 
@@ -365,8 +371,13 @@ export function rankAirportPairs(params: {
       addedKeys.add(bestNonstopRow.pairKey);
     }
 
-    // Always include the currently closest pair if not already shown (keep max 3 rows by default)
-    if (closestRow && !addedKeys.has(closestRow.pairKey)) {
+    // Include the closest pair in topRows ONLY when it actually has matching flights.
+    // Unflyable closest pairs (e.g., TTN -> HHH) stay demoted under "Show all pairs".
+    if (
+      closestRow &&
+      closestRow.estDoorToDoorTotalUsd !== null &&
+      !addedKeys.has(closestRow.pairKey)
+    ) {
       const taggedClosest: RankedAirportPair = { ...closestRow, winnerBadge: 'Closest' };
       if (topRows.length < 3) {
         topRows.push(taggedClosest);
@@ -374,6 +385,15 @@ export function rankAirportPairs(params: {
         topRows[2] = taggedClosest;
       }
       addedKeys.add(closestRow.pairKey);
+    }
+
+    // Fill remaining top slots up to 3 with additional flyable pairs rather than leaving unflyable pairs ahead
+    for (const candidate of pricedRows) {
+      if (topRows.length >= 3) break;
+      if (!addedKeys.has(candidate.pairKey)) {
+        topRows.push(candidate);
+        addedKeys.add(candidate.pairKey);
+      }
     }
   } else if (closestRow) {
     topRows.push({ ...closestRow, winnerBadge: 'Closest' });

@@ -537,6 +537,89 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(res.properties[2].basePointsPerDollar).toBe(5);
   });
 
+  it('filters out non-Hilton Hilton Head vacation rentals, condos, and competitor resorts from /api/hotels while keeping real Hilton properties', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      if (String(input).includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({
+            this_month_usage: 5,
+            searches_per_month: 250,
+            plan_renewal_date: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          properties: [
+            {
+              name: 'Hilton Head Beach & Tennis Resort',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 185 },
+            },
+            {
+              name: 'Spacious 3BR Oceanview Condo in Hilton Head Island',
+              type: 'vacation rental',
+              rate_per_night: { extracted_before_taxes_fees: 210 },
+            },
+            {
+              name: 'The Westin Hilton Head Island Resort & Spa',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 299 },
+            },
+            {
+              name: 'Omni Hilton Head Oceanfront Resort',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 320 },
+            },
+            {
+              name: 'Cozy Beach House near Hilton Garden Inn',
+              type: 'vacation rental',
+              rate_per_night: { extracted_before_taxes_fees: 195 },
+            },
+            {
+              name: 'Hilton Beachfront Resort & Spa Hilton Head Island',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 279 },
+            },
+            {
+              name: 'Hilton Garden Inn Hilton Head',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 174 },
+            },
+            {
+              name: 'Home2 Suites by Hilton Hilton Head',
+              type: 'hotel',
+              rate_per_night: { extracted_before_taxes_fees: 162 },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await queryHotelsProxy({
+      destination: 'Hilton Head Island, SC',
+      checkInDate: '2026-08-10',
+      checkOutDate: '2026-08-14',
+      adults: 2,
+      apiKey: 'serp-hhi-test-key',
+      fetchImpl: mockFetch,
+    });
+
+    expect(res.status).toBe('ok');
+    expect(res.properties.map((p) => p.name)).toEqual([
+      'Hilton Beachfront Resort & Spa Hilton Head Island',
+      'Hilton Garden Inn Hilton Head',
+      'Home2 Suites by Hilton Hilton Head',
+    ]);
+    expect(res.properties.map((p) => p.brandId)).toEqual([
+      'hilton',
+      'hilton_garden_inn',
+      'home2_suites',
+    ]);
+  });
+
   it('queries EIA weekly prices on /api/gas, cites period date, and caches 6 hours', async () => {
     let calls = 0;
     const mockFetch: typeof fetch = async () => {

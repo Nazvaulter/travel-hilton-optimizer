@@ -74,7 +74,7 @@ export function createDefaultOptimizerState(now: Date = new Date()): OptimizerSt
       destLng: -75.4714,
       destState: 'PA',
       destAirportIata: 'ABE',
-      maxStops: 1,
+      maxStops: 0,
       routeMeasureSource: 'estimated',
       oneWayDriveHours: 11.8,
     },

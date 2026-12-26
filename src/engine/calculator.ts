@@ -820,6 +820,12 @@ function buildDriveColumn(
     : clampNonNegative(drive.restStopHoursRT);
   const totalTravelHours = drivingHours + restHours;
 
+  const totalDriveMinutes = Math.round(totalTravelHours * 60);
+  const driveHighwayMinutes = Math.round(drivingHours * 60);
+  const driveBufferMinutes = Math.max(0, totalDriveMinutes - driveHighwayMinutes);
+  const driveHighwayMinutesPerWay = Math.round(driveHighwayMinutes / 2);
+  const driveBufferMinutesPerWay = Math.round(driveBufferMinutes / 2);
+
   const activeStay = hotel.activeStay;
   const accounting = finalizeStrictAccounting({
     transportSubtotalUsd,
@@ -875,6 +881,10 @@ function buildDriveColumn(
     pointsRedeemedValueUsd: activeStay.pointsRedeemedValueUsd,
     netEffectiveCostUsd: accounting.netEffectiveCostUsd,
     totalTravelHours,
+    driveHighwayMinutes,
+    driveBufferMinutes,
+    driveHighwayMinutesPerWay,
+    driveBufferMinutesPerWay,
     hoursSavedVsDrive: 0,
     costPerHourSavedVsDrive: null,
     totalCardSpendUsd,

@@ -28,6 +28,10 @@ import type {
   YtdStatusInputs,
 } from '../types/optimizer';
 import { formatCpp, formatPlaceDisplay, formatPoints, formatUsd } from '../utils/formatters';
+import {
+  matchHiltonProperty,
+  shouldShowTierEstimateSanityHint,
+} from '../utils/hiltonPropertyMatcher';
 import { NumericInput } from './NumericInput';
 
 interface Tab3HiltonEngineProps {
@@ -146,6 +150,20 @@ export function Tab3HiltonEngine({
 
   const destinationDisplay = formatPlaceDisplay(trip.destination) || trip.destination;
   const activeHotelTier = getHiltonHotelTierForBrand(hotel.brand.id);
+  const nonHiltonPropertyWarning = useMemo(() => {
+    const rawName = hilton.selectedPropertyName?.trim();
+    if (!rawName || hilton.selectedPropertySource === 'tier_preset') return null;
+    const check = matchHiltonProperty({ name: rawName });
+    if (check.isHilton) return null;
+    return `Note: "${rawName}" does not appear to be a participating Hilton Honors hotel${
+      check.reason ? ` (${check.reason.replace(/\.$/, '')})` : ''
+    }. Your rate is kept as entered, but Hilton points and status apply only to participating Hilton properties.`;
+  }, [hilton.selectedPropertyName, hilton.selectedPropertySource]);
+  const showTierEstimateSanityHint = shouldShowTierEstimateSanityHint({
+    pointsPerNight: hilton.pointsPerNight,
+    impliedCppUsd: hotel.trueNetCppUsd,
+    nightlyCashRate: hilton.nightlyCashRate,
+  });
   const nearbyProperties = useMemo(
     () => nearbyHiltonsData?.properties ?? [],
     [nearbyHiltonsData],
@@ -390,6 +408,14 @@ export function Tab3HiltonEngine({
             <span className="field-hint tabular-nums">
               Typical {activeHotelTier.label} range: {activeHotelTier.pointsRangeLabel}
             </span>
+            {showTierEstimateSanityHint ? (
+              <span
+                id="tier-estimate-sanity-hint"
+                className="field-hint text-champagne"
+              >
+                Tier estimate — check the Hilton app for the exact nightly points rate.
+              </span>
+            ) : null}
           </div>
 
           <div className="field" style={{ gridColumn: '1 / -1' }}>
@@ -820,6 +846,16 @@ export function Tab3HiltonEngine({
 
           {hilton.selectedPropertyEditorialSummary ? (
             <p className="nearby-property-summary">{hilton.selectedPropertyEditorialSummary}</p>
+          ) : null}
+
+          {nonHiltonPropertyWarning ? (
+            <div
+              id="tab3-non-hilton-warning"
+              className="editorial-note champagne"
+              style={{ padding: '0.55rem 0.85rem' }}
+            >
+              {nonHiltonPropertyWarning}
+            </div>
           ) : null}
 
           <div className="nearby-property-links">

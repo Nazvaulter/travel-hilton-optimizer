@@ -6,12 +6,16 @@ import { mergeWithDefaultState } from '../state/useOptimizerState';
 import type { FlightsApiResponse, LiveFlightItinerary } from '../types/optimizer';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
+  DEFAULT_MAX_STOPS,
+  DEFAULT_SERPAPI_STOPS,
+  evaluateFlightSlotCap,
   filterItinerariesByStopCap,
   formatNoMatchingFlightsLabel,
   maxStopsToSerpApiStops,
   normalizeMaxDurationMinutes,
   normalizeSerpApiStops,
   selectBudgetAndStandardSlots,
+  selectFlightsWithNonstopFallback,
   serpApiStopsToMaxStops,
 } from './flightStopFilter';
 
@@ -436,5 +440,85 @@ describe('flightStopFilter & client cache keys', () => {
     expect(
       storage.getItem('hilton_optimizer_live_cache_v2:flights:SAV:ABE:2027-01-19:2027-01-23:2:c1'),
     ).toBeNull();
+  });
+
+  it('defaults UI maxStops to Nonstop (0) while keeping general fetches at stops=2, filtering nonstop client-side with 0-extra-credit 1-stop fallback', () => {
+    const defaults = createDefaultOptimizerState();
+    expect(DEFAULT_MAX_STOPS).toBe(0);
+    expect(defaults.trip.maxStops).toBe(0);
+    expect(DEFAULT_SERPAPI_STOPS).toBe(2);
+
+    const nonstopFlight = makeItinerary({
+      id: 'phl-sav-nonstop',
+      departureAirportId: 'PHL',
+      arrivalAirportId: 'SAV',
+      stops: 0,
+      stopsLabel: 'Nonstop',
+      oneWayDurationMinutes: 120,
+      farePerPersonUsd: 260,
+      totalPartyFareUsd: 520,
+    });
+    const oneStopShort = makeItinerary({
+      id: 'abe-sav-1stop-short',
+      departureAirportId: 'ABE',
+      arrivalAirportId: 'SAV',
+      stops: 1,
+      stopsLabel: '1 stop',
+      oneWayDurationMinutes: 195,
+      farePerPersonUsd: 280,
+      totalPartyFareUsd: 560,
+    });
+    const oneStopLong = makeItinerary({
+      id: 'abe-sav-1stop-long',
+      departureAirportId: 'ABE',
+      arrivalAirportId: 'SAV',
+      stops: 1,
+      stopsLabel: '1 stop',
+      oneWayDurationMinutes: 310,
+      farePerPersonUsd: 230,
+      totalPartyFareUsd: 460,
+    });
+
+    // Case 1: Nonstop exists -> filters strictly to nonstop, zero fallback banner
+    const withNonstop = selectFlightsWithNonstopFallback({
+      itineraries: [oneStopLong, oneStopShort, nonstopFlight],
+      maxStops: 0,
+      originIata: 'PHL',
+      destIata: 'SAV',
+    });
+    expect(withNonstop.usedOneStopFallback).toBe(false);
+    expect(withNonstop.fallbackBanner).toBeNull();
+    expect(withNonstop.effectiveMaxStops).toBe(0);
+    expect(withNonstop.eligibleItineraries.map((i) => i.id)).toEqual(['phl-sav-nonstop']);
+
+    // Case 2: Zero nonstop flights exist -> automatically shows shortest 1-stop option with exact banner
+    const fallback = selectFlightsWithNonstopFallback({
+      itineraries: [oneStopLong, oneStopShort],
+      maxStops: 0,
+      originIata: 'ABE',
+      destIata: 'SAV',
+    });
+    expect(fallback.usedOneStopFallback).toBe(true);
+    expect(fallback.effectiveMaxStops).toBe(1);
+    expect(fallback.fallbackBanner).toBe(
+      'No nonstop flights found on ABE -> SAV — showing 1-stop options instead.',
+    );
+    expect(fallback.selectedStandard?.id).toBe('abe-sav-1stop-short');
+    expect(fallback.selectedBudget?.id).toBe('abe-sav-1stop-short');
+
+    // Intentional 1-stop fallback slot is permitted under maxStops=0, while unflagged 1-stop is still rejected
+    const fallbackState = createDefaultOptimizerState();
+    fallbackState.trip.maxStops = 0;
+    fallbackState.flyStandard = {
+      ...fallbackState.flyStandard,
+      fareSource: 'live_serpapi',
+      stopsCount: 1,
+      stopsLabel: '1 stop',
+      oneWayDurationMinutes: 195,
+      isOneStopFallback: true,
+    };
+    expect(evaluateFlightSlotCap(fallbackState.flyStandard, 0, DEFAULT_MAX_DURATION_MINUTES).violated).toBe(false);
+    fallbackState.flyStandard.isOneStopFallback = false;
+    expect(evaluateFlightSlotCap(fallbackState.flyStandard, 0, DEFAULT_MAX_DURATION_MINUTES).violated).toBe(true);
   });
 });

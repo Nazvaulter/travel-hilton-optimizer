@@ -7,7 +7,7 @@ import type {
   SerpApiStopsParam,
 } from '../types/optimizer.ts';
 
-export const DEFAULT_MAX_STOPS: MaxStopsOption = 1;
+export const DEFAULT_MAX_STOPS: MaxStopsOption = 0;
 export const DEFAULT_SERPAPI_STOPS: SerpApiStopsParam = 2;
 export const DEFAULT_MAX_DURATION_MINUTES = 900; // 15 hours per leg
 
@@ -32,6 +32,7 @@ export function serpApiStopsToMaxStops(serpStops: SerpApiStopsParam): MaxStopsOp
 export function normalizeMaxStops(raw: unknown): MaxStopsOption {
   const num = Number(raw);
   if (num === 0) return 0;
+  if (num === 1) return 1;
   if (num === 2) return 2;
   return DEFAULT_MAX_STOPS;
 }
@@ -125,7 +126,10 @@ export function evaluateFlightSlotCap(
     };
   }
 
-  const exceedsStops = stops !== null && (stops > hardCap || stops >= 3);
+  const allowedFallbackOneStop =
+    safeMaxStops === 0 && slot.isOneStopFallback === true && stops === 1;
+  const exceedsStops =
+    stops !== null && !allowedFallbackOneStop && (stops > hardCap || stops >= 3);
   const exceedsDuration = oneWayFlightMinutes > safeMaxDuration;
 
   if (exceedsStops || exceedsDuration) {
@@ -157,7 +161,9 @@ export function resolveBudgetSlotNotice(
   maxStops: MaxStopsOption,
 ): string | null {
   const safeMaxStops = normalizeMaxStops(maxStops);
-  const capLabel = formatMaxStopsLabel(safeMaxStops);
+  const effectiveCap: MaxStopsOption =
+    safeMaxStops === 0 && flyBudget.isOneStopFallback === true ? 1 : safeMaxStops;
+  const capLabel = formatMaxStopsLabel(effectiveCap);
 
   const budgetStops =
     typeof flyBudget.stopsCount === 'number'
@@ -365,5 +371,131 @@ export function selectBudgetAndStandardSlots(
     budgetSlotNotice,
     isDuplicateFlight,
     noMatchMessage: null,
+  };
+}
+
+function compareByDurationThenFare(a: LiveFlightItinerary, b: LiveFlightItinerary): number {
+  if (a.oneWayDurationMinutes !== b.oneWayDurationMinutes) {
+    return a.oneWayDurationMinutes - b.oneWayDurationMinutes;
+  }
+  if (a.farePerPersonUsd !== b.farePerPersonUsd) {
+    return a.farePerPersonUsd - b.farePerPersonUsd;
+  }
+  return a.stops - b.stops;
+}
+
+export interface NonstopFallbackSlotSelectionResult extends FlightSlotSelectionResult {
+  effectiveMaxStops: MaxStopsOption;
+  usedOneStopFallback: boolean;
+  fallbackBanner: string | null;
+}
+
+/**
+ * Client-side nonstop filtering with 0-extra-credit 1-stop fallback:
+ * - When maxStops === 0 (Nonstop) and nonstop flights exist, filters strictly to nonstop.
+ * - When maxStops === 0 and ZERO nonstop flights exist in the stops=2 result set,
+ *   automatically surfaces the shortest 1-stop options with a 1-line fallback banner.
+ * - For maxStops === 1 or 2, delegates directly to selectBudgetAndStandardSlots.
+ */
+export function selectFlightsWithNonstopFallback(params: {
+  itineraries: LiveFlightItinerary[];
+  maxStops: MaxStopsOption;
+  originIata?: string | null;
+  destIata?: string | null;
+  maxDurationMinutes?: number;
+}): NonstopFallbackSlotSelectionResult {
+  const safeMaxStops = normalizeMaxStops(params.maxStops);
+  const maxDuration = params.maxDurationMinutes ?? DEFAULT_MAX_DURATION_MINUTES;
+
+  if (safeMaxStops !== 0) {
+    const base = selectBudgetAndStandardSlots(params.itineraries, safeMaxStops, maxDuration);
+    return {
+      ...base,
+      effectiveMaxStops: safeMaxStops,
+      usedOneStopFallback: false,
+      fallbackBanner: null,
+    };
+  }
+
+  const nonstopSlots = selectBudgetAndStandardSlots(params.itineraries, 0, maxDuration);
+  if (nonstopSlots.eligibleItineraries.length > 0) {
+    return {
+      ...nonstopSlots,
+      effectiveMaxStops: 0,
+      usedOneStopFallback: false,
+      fallbackBanner: null,
+    };
+  }
+
+  const oneStopPool = filterItinerariesByStopCap(params.itineraries, 1, maxDuration)
+    .filter((it) => it.stops === 1)
+    .sort(compareByDurationThenFare);
+
+  if (oneStopPool.length === 0) {
+    return {
+      ...nonstopSlots,
+      effectiveMaxStops: 0,
+      usedOneStopFallback: false,
+      fallbackBanner: null,
+    };
+  }
+
+  const orig = params.originIata?.trim().toUpperCase() || oneStopPool[0].departureAirportId || 'Origin';
+  const dest = params.destIata?.trim().toUpperCase() || oneStopPool[0].arrivalAirportId || 'Dest';
+  const fallbackBanner = `No nonstop flights found on ${orig} -> ${dest} — showing 1-stop options instead.`;
+
+  const ulccOneStop = oneStopPool.filter((it) => it.isUlcc);
+  const legacyOneStop = oneStopPool.filter((it) => !it.isUlcc);
+
+  if (ulccOneStop.length > 0) {
+    const budgetPool: LiveFlightItinerary[] = [...ulccOneStop];
+    for (const candidate of legacyOneStop) {
+      if (budgetPool.length >= 5) break;
+      if (ulccOneStop.length < 3 || candidate.isBasicEconomy) {
+        budgetPool.push({ ...candidate, isBasicEconomy: true, bucket: 'budget' });
+      }
+    }
+    const budgetItineraries = budgetPool
+      .slice(0, 5)
+      .map((item) => ({ ...item, bucket: 'budget' as const }));
+    const standardItineraries = legacyOneStop
+      .slice(0, 5)
+      .map((item) => ({ ...item, bucket: 'standard' as const }));
+
+    return {
+      eligibleItineraries: oneStopPool,
+      budgetItineraries,
+      standardItineraries,
+      selectedBudget: budgetItineraries[0] ?? null,
+      selectedStandard: standardItineraries[0] ?? null,
+      budgetSlotNotice: null,
+      isDuplicateFlight: false,
+      noMatchMessage: null,
+      effectiveMaxStops: 1,
+      usedOneStopFallback: true,
+      fallbackBanner,
+    };
+  }
+
+  // No ULCC 1-stop flights; both slots show shortest 1-stop legacy options
+  const budgetItineraries = legacyOneStop
+    .slice(0, 5)
+    .map((item) => ({ ...item, isBasicEconomy: true, bucket: 'budget' as const }));
+  const standardItineraries = legacyOneStop
+    .slice(0, 5)
+    .map((item) => ({ ...item, bucket: 'standard' as const }));
+
+  return {
+    eligibleItineraries: oneStopPool,
+    budgetItineraries,
+    standardItineraries,
+    selectedBudget: budgetItineraries[0] ?? null,
+    selectedStandard: standardItineraries[0] ?? null,
+    budgetSlotNotice: 'Same flight · no ULCC <=1 stop',
+    isDuplicateFlight: true,
+    noMatchMessage: null,
+    effectiveMaxStops: 1,
+    usedOneStopFallback: true,
+    fallbackBanner,
   };
 }

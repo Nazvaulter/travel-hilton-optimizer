@@ -145,6 +145,7 @@ export interface FlyBudgetInputs {
   stopsCount?: number | null;
   oneWayDurationMinutes?: number | null;
   slotNotice?: string | null;
+  isOneStopFallback?: boolean;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
   selectedItineraryId?: string | null;
@@ -181,6 +182,7 @@ export interface FlyStandardInputs {
   stopsCount?: number | null;
   oneWayDurationMinutes?: number | null;
   slotNotice?: string | null;
+  isOneStopFallback?: boolean;
   fareSource: FareSource;
   priceInsightLevel?: PriceInsightLevel | null;
   selectedItineraryId?: string | null;
@@ -637,6 +639,10 @@ export interface TravelModeResult {
   pointsRedeemedValueUsd: number;
   netEffectiveCostUsd: number;
   totalTravelHours: number;
+  driveHighwayMinutes?: number;
+  driveBufferMinutes?: number;
+  driveHighwayMinutesPerWay?: number;
+  driveBufferMinutesPerWay?: number;
   hoursSavedVsDrive: number;
   costPerHourSavedVsDrive: number | null;
   totalCardSpendUsd: number;

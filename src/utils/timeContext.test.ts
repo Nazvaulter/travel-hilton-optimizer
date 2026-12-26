@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultOptimizerState, getDefaultTripDates } from '../constants/presets';
+import { calculateOptimizerResults } from '../engine/calculator';
+import { buildTextSummary } from '../state/useOptimizerState';
 import type { TravelModeResult } from '../types/optimizer';
+import { buildAnalyticalTakeaways } from './summaryTakeaways';
 import {
   buildTimeTradeoffRow,
   findLowestNetColumn,
@@ -138,6 +141,65 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
     );
     expect(buildTimeTradeoffRow(drive12h, fly4h, drive12h, 4).plainEnglishTradeoff).toContain(
       '~1 extra 8-hr day on the road',
+    );
+  });
+
+  it('generates dual per-person/combined hourly copy for 2 adults and collapses cleanly for 1 adult', () => {
+    const state2 = createDefaultOptimizerState();
+    state2.trip.travelers = 2;
+    state2.trip.roundTripMiles = 1453;
+    state2.drive.autoCalcHoursFromSpeed = false;
+    state2.drive.manualDrivingHoursRT = 24.0;
+    state2.drive.autoRestStops = true;
+    state2.drive.restStopMinutesPer3Hours = 15; // 24 + 2 = 26h 00m RT
+    state2.flyStandard.carrierId = 'american';
+    state2.flyStandard.roundTripFarePerPerson = 420;
+    state2.flyStandard.airportBufferHoursRT = 3.0;
+    state2.flyStandard.flightHoursRT = 4.0;
+    state2.flyStandard.connectionHoursRT = 0;
+    state2.flyStandard.groundTransferHoursRT = 3.0; // 10h 00m RT -> saves 16h 00m
+    state2.flyBudget.roundTripFarePerPerson = 500; // More expensive than Standard
+    state2.chosenMode = null; // Auto-picks lower-net Standard
+
+    const res2 = calculateOptimizerResults(state2);
+    const takeaways2 = buildAnalyticalTakeaways(state2, res2);
+
+    expect(takeaways2.comparedFlightMode).toBe('fly_standard');
+    expect(takeaways2.timeTradeoffMainLine).toMatch(
+      /^Flying Standard costs \$\d[\d,]* more RT net \(\+\$\d[\d,]*\/person\) to save 16h 00m each \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr per person \(\$\d+\/hr combined\)\.$/,
+    );
+    expect(takeaways2.timeTradeoffGutCheckLine).toContain(
+      'Quick gut check: Would you pay $',
+    );
+    expect(takeaways2.timeTradeoffGutCheckLine).toContain(
+      '2026 U.S. DOT intercity benchmark is ~$28/hr per person.)',
+    );
+    expect(takeaways2.totalTripCostText).toContain('/person net');
+    expect(takeaways2.totalTripCostText).toContain('After bags and seats');
+
+    // Copy Summary aligns with the updated 3-block text
+    const summaryText = buildTextSummary(state2, res2);
+    expect(summaryText).toContain('1. Total Trip Cost (Drive vs. Fly — RT):');
+    expect(summaryText).toContain('2. Hotel Verdict (Cash vs. Points):');
+    expect(summaryText).toContain('3. Time Tradeoff (Is Flying Worth It?):');
+    expect(summaryText).toContain(takeaways2.timeTradeoffMainLine);
+    expect(summaryText).toContain(takeaways2.timeTradeoffGutCheckLine!);
+
+    // 1 adult collapses cleanly without /person or ($C/hr combined)
+    const state1 = structuredClone(state2);
+    state1.trip.travelers = 1;
+    state1.flyStandard.roundTripFarePerPerson = 650; // Ensure flying costs more than driving for 1 adult too
+    state1.flyBudget.roundTripFarePerPerson = 750; // Keep Standard lower-net for 1 adult
+    const res1 = calculateOptimizerResults(state1);
+    const takeaways1 = buildAnalyticalTakeaways(state1, res1);
+
+    expect(takeaways1.timeTradeoffMainLine).toMatch(
+      /^Flying Standard costs \$\d[\d,]* more RT net to save 16h 00m RT \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr\.$/,
+    );
+    expect(takeaways1.timeTradeoffMainLine).not.toContain('/person');
+    expect(takeaways1.timeTradeoffMainLine).not.toContain('combined');
+    expect(takeaways1.timeTradeoffGutCheckLine).toContain(
+      'Quick gut check: Would you pay $',
     );
   });
 });

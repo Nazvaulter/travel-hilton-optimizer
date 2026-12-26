@@ -1,3 +1,7 @@
+import {
+  resolveFlightTierSelection,
+  type FlightTierSelectionSummary,
+} from '../state/useOptimizerState';
 import type {
   OptimizerResults,
   OptimizerState,
@@ -16,6 +20,7 @@ interface StickyHeaderProps {
   quotaStatus?: SerpQuotaStatusResponse | null;
   state: OptimizerState;
   results: OptimizerResults;
+  flightSelection?: FlightTierSelectionSummary;
 }
 
 const TABS: { id: TabId; desktopLabel: string; mobileLabel: string }[] = [
@@ -34,8 +39,15 @@ export function StickyHeader({
   quotaStatus,
   state,
   results,
+  flightSelection: providedSelection,
 }: StickyHeaderProps) {
   const { trip, chosenMode } = state;
+  const flightSelection = providedSelection ?? resolveFlightTierSelection(results, chosenMode);
+  const bothFlightsValid =
+    !results.columns.fly_budget.noMatchingFlightsLabel &&
+    !results.columns.fly_standard.noMatchingFlightsLabel;
+  const showLowerNetTag =
+    bothFlightsValid && Math.abs(flightSelection.budgetExtraOverStandardNetUsd) > 0.5;
 
   const quotaInlineLabel =
     quotaStatus?.status === 'ok'
@@ -84,13 +96,20 @@ export function StickyHeader({
           aria-label="Live 3-Mode Summary"
         >
           {results.columnOrder.map((col) => {
-            const isChosen = chosenMode === col.mode;
+            const isExplicitChosen = chosenMode === col.mode;
+            const isDefaultSelected =
+              chosenMode === null && flightSelection.effectiveSelectedMode === col.mode;
+            const isHighlighted = isExplicitChosen || isDefaultSelected;
+            const isLowerNetFlight =
+              showLowerNetTag &&
+              col.mode !== 'drive' &&
+              flightSelection.lowerNetFlightMode === col.mode;
             return (
               <button
                 key={col.mode}
                 id={`masthead-mode-${col.mode}`}
                 type="button"
-                className={`masthead-mode-cell ${isChosen ? 'chosen' : ''}`}
+                className={`masthead-mode-cell ${isHighlighted ? 'chosen' : ''}`}
                 onClick={() => {
                   onSelectTab('compare');
                   onSelectCompareMode?.(col.mode);
@@ -98,7 +117,12 @@ export function StickyHeader({
               >
                 <div className="masthead-mode-head">
                   <span className="masthead-mode-name">{col.label}</span>
-                  {isChosen ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+                  <span className="masthead-mode-tags">
+                    {isLowerNetFlight ? (
+                      <span className="masthead-lower-net-tag">Lower Net</span>
+                    ) : null}
+                    {isExplicitChosen ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+                  </span>
                 </div>
                 {col.noMatchingFlightsLabel ? (
                   <>
@@ -121,9 +145,19 @@ export function StickyHeader({
                       <span className="masthead-net-val">
                         {formatUsd(col.netEffectiveCostUsd)} net
                       </span>
+                      <span className="masthead-rt-tag">RT total</span>
+                      {trip.travelers === 2 ? (
+                        <span className="masthead-per-person">
+                          ({formatUsd(col.netEffectiveCostUsd / 2)}/ea)
+                        </span>
+                      ) : null}
                     </div>
                     <div className="masthead-mode-sub">
-                      <span>{formatHours(col.totalTravelHours)}</span>
+                      <span>
+                        {col.mode === 'drive'
+                          ? `${formatHours(col.totalTravelHours)} RT`
+                          : `${formatHours(col.totalTravelHours)} RT door-to-door`}
+                      </span>
                       {col.mode === 'drive' && state.drive.includeEnRouteStop ? (
                         <span className="masthead-mode-carrier">
                           {' '}
