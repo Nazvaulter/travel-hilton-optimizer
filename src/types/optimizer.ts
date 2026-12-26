@@ -13,6 +13,20 @@ export type TravelModeId = 'drive' | 'fly_budget' | 'fly_standard';
 
 export type BookingMode = 'cash' | 'points';
 
+export type PointsValuationPresetId = 'saver' | 'balanced' | 'burn';
+
+export type PointsVerdict = 'use_points' | 'fair_tossup' | 'pay_cash';
+
+export interface PointsValuationPresetConfig {
+  id: PointsValuationPresetId;
+  label: string;
+  shortLabel: string;
+  pointValuationUsd: number;
+  payCashBelowUsd: number;
+  usePointsAtOrAboveUsd: number;
+  description: string;
+}
+
 export type AirportAccessMode = 'parking' | 'rideshare';
 
 export type DestGroundMode = 'rideshare' | 'rental';
@@ -101,6 +115,7 @@ export interface GlobalAssumptions {
   useIrsStandardRate: boolean;
   irsPerMileRate: number;
   pointValuationUsd: number;
+  pointsValuationPreset?: PointsValuationPresetId;
   includeTimeValue: boolean;
   valueOfTimePerHour: number;
   fuelGrade?: FuelGrade;
@@ -566,6 +581,17 @@ export interface HotelEvaluationSummary {
   activeStay: HotelStayValuation;
   headlineCppUsd: number;
   trueNetCppUsd: number;
+  pointsVerdict: PointsVerdict;
+  pointsVerdictLabel: string;
+  pointsVerdictReason: string;
+  pointsVerdictThresholds: {
+    payCashBelowUsd: number;
+    usePointsAtOrAboveUsd: number;
+  };
+  breakEvenPointsTotal: number;
+  breakEvenPointsPerNight: number;
+  resortFeeWaiverSavingsUsd: number;
+  showFifthNightNudge: boolean;
   recommendedBookingMode: BookingMode;
   cashVsPointsNetDeltaUsd: number;
   resortFeeSavingsOnPointsUsd: number;

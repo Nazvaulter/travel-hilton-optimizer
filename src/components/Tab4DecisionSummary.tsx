@@ -89,9 +89,6 @@ export function Tab4DecisionSummary({
     state.hilton.payWithSurpassCard &&
     state.hilton.airfarePaymentCard === 'surpass';
 
-  const hotelDeltaAbs = Math.abs(hotel.cashVsPointsNetDeltaUsd);
-  const pointsWinsHotel = hotel.cashVsPointsNetDeltaUsd >= 0;
-
   const slug = (state.trip.tripName || 'trip-optimizer')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -281,20 +278,19 @@ export function Tab4DecisionSummary({
             {standardCol.noMatchingFlightsLabel ? '—' : formatUsd(standardCol.netEffectiveCostUsd)}.
           </li>
           <li>
-            <strong>Hotel Verdict (Cash vs. Points):</strong> At{' '}
-            <strong>{propertyDisplay}</strong>, paying cash comes to{' '}
-            <strong>{formatUsd(hotel.cashStay.netEffectiveHotelCostUsd)}</strong> total vs.{' '}
-            <strong>{formatUsd(hotel.pointsStay.netEffectiveHotelCostUsd)}</strong> using{' '}
-            {formatPoints(hotel.pointsStay.totalPointsRedeemed)} —{' '}
-            {hotelDeltaAbs < 0.5
-              ? 'roughly a tie between cash and points.'
-              : pointsWinsHotel
-                ? `redeeming points comes out ${formatUsd(hotelDeltaAbs)} lower.`
-                : `paying cash comes out ${formatUsd(hotelDeltaAbs)} lower.`}
-            {hotel.pointsStay.freeNightsApplied > 0
-              ? ` Includes ${hotel.pointsStay.freeNightsApplied} free award ${
-                  hotel.pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'
-                } via 5th Night Free.`
+            <strong>Hotel Verdict (Cash vs. Points):</strong>{' '}
+            <span
+              id="summary-points-verdict-badge"
+              className={`verdict-badge verdict-badge--compact verdict-badge--${hotel.pointsVerdict}`}
+            >
+              {hotel.pointsVerdictLabel}
+            </span>{' '}
+            at <strong>{propertyDisplay}</strong>. {hotel.pointsVerdictReason}
+            {hotel.breakEvenPointsTotal > 0
+              ? ` Cash wins unless points are ≤ ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
+              : ''}
+            {hotel.showFifthNightNudge
+              ? ` 4-night tip: adding a 5th consecutive night on 100% points Standard Room costs 0 extra points.`
               : ''}
           </li>
           <li>
