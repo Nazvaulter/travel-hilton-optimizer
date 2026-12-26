@@ -3,7 +3,10 @@ import {
   HILTON_2026_POLICY_FLAGS,
   HILTON_2026_TIER_ORDER,
   HILTON_2026_TIERS,
+  HILTON_POINT_VALUATION_PRESETS,
   getHiltonBrandById,
+  matchPointsValuationPresetByUsd,
+  normalizePointsValuationPreset,
 } from '../constants/hilton2026';
 import { resolveCarrierBagAndSeatFees } from '../data/airlineFees';
 import type {
@@ -19,11 +22,14 @@ import type {
   MultiplierBreakdown,
   OptimizerResults,
   OptimizerState,
+  PointsValuationPresetId,
+  PointsVerdict,
   TierAndMilestoneSummary,
   TierStatusCheck,
   TravelModeId,
   TravelModeResult,
 } from '../types/optimizer';
+import { formatCpp, formatPoints, formatUsd } from '../utils/formatters';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
   evaluateFlightSlotCap,
@@ -130,6 +136,103 @@ function isTierFifthNightFreeEligible(tierId: HiltonTierId): boolean {
   const minRank = HILTON_2026_TIER_ORDER.indexOf(HILTON_2026_POLICY_FLAGS.fifthNightFreeMinTier);
   const tierRank = HILTON_2026_TIER_ORDER.indexOf(tierId);
   return tierRank >= minRank;
+}
+
+export function resolvePointsVerdictThresholds(
+  presetId: PointsValuationPresetId | undefined,
+  pointValuationUsd: number,
+): { payCashBelowUsd: number; usePointsAtOrAboveUsd: number } {
+  const normalizedPreset = normalizePointsValuationPreset(presetId);
+  const preset = HILTON_POINT_VALUATION_PRESETS[normalizedPreset];
+  const matchedPreset = matchPointsValuationPresetByUsd(pointValuationUsd);
+  if (matchedPreset === null && pointValuationUsd > 0) {
+    const payCashBelowUsd = Math.max(0.0005, Number((pointValuationUsd - 0.0005).toFixed(5)));
+    const usePointsAtOrAboveUsd = Number((pointValuationUsd + 0.001).toFixed(5));
+    return { payCashBelowUsd, usePointsAtOrAboveUsd };
+  }
+  return {
+    payCashBelowUsd: preset.payCashBelowUsd,
+    usePointsAtOrAboveUsd: preset.usePointsAtOrAboveUsd,
+  };
+}
+
+function getPointsVerdictLabel(verdict: PointsVerdict): string {
+  if (verdict === 'use_points') return 'Use Points';
+  if (verdict === 'fair_tossup') return 'Fair — OK to Use Points';
+  return 'Pay Cash';
+}
+
+function buildPointsVerdictReason(params: {
+  verdict: PointsVerdict;
+  totalPointsRedeemed: number;
+  trueNetCppUsd: number;
+  cashVsPointsNetDeltaUsd: number;
+  resortFeeWaiverSavingsUsd: number;
+  freeNightsApplied: number;
+  fifthNightFreePointSavings: number;
+  cashSurpassCreditAppliedUsd: number;
+  cashTotalPointsEarned: number;
+}): string {
+  const {
+    verdict,
+    totalPointsRedeemed,
+    trueNetCppUsd,
+    cashVsPointsNetDeltaUsd,
+    resortFeeWaiverSavingsUsd,
+    freeNightsApplied,
+    fifthNightFreePointSavings,
+    cashSurpassCreditAppliedUsd,
+    cashTotalPointsEarned,
+  } = params;
+
+  if (totalPointsRedeemed <= 0) {
+    return 'Enter a nightly points rate above to compare paying cash against redeeming points.';
+  }
+
+  const deltaAbs = Math.abs(cashVsPointsNetDeltaUsd);
+
+  if (verdict === 'use_points') {
+    if (freeNightsApplied > 0 && resortFeeWaiverSavingsUsd > 0) {
+      return `Points save ${formatUsd(deltaAbs, 0)} net, boosted by ${freeNightsApplied} free 5th-night ${
+        freeNightsApplied === 1 ? 'night' : 'nights'
+      } and ${formatUsd(resortFeeWaiverSavingsUsd, 0)} in waived resort fees.`;
+    }
+    if (resortFeeWaiverSavingsUsd > 0 && cashVsPointsNetDeltaUsd >= 1) {
+      return `Points save ${formatUsd(deltaAbs, 0)} net and waive ${formatUsd(resortFeeWaiverSavingsUsd, 0)} in resort fees.`;
+    }
+    if (freeNightsApplied > 0 && cashVsPointsNetDeltaUsd >= 1) {
+      return `Points save ${formatUsd(deltaAbs, 0)} net, with 5th Night Free saving ${formatPoints(fifthNightFreePointSavings)}.`;
+    }
+    if (cashVsPointsNetDeltaUsd >= 1) {
+      return `Strong redemption value: points save ${formatUsd(deltaAbs, 0)} net after accounting for taxes and forgone points.`;
+    }
+    return `Strong point yield at ${formatCpp(trueNetCppUsd)} net per point — a solid redemption.`;
+  }
+
+  if (verdict === 'fair_tossup') {
+    if (cashVsPointsNetDeltaUsd >= 1) {
+      return `Fair everyday value — points edge out cash by ${formatUsd(deltaAbs, 0)} net${
+        resortFeeWaiverSavingsUsd > 0
+          ? `, including ${formatUsd(resortFeeWaiverSavingsUsd, 0)} in waived resort fees`
+          : ''
+      }.`;
+    }
+    if (deltaAbs < 1) {
+      return 'Essentially a tie on net value — using points is a fair trade if you prefer to keep cash.';
+    }
+    if (cashSurpassCreditAppliedUsd > 0) {
+      return `Close call — cash edges out points by ${formatUsd(deltaAbs, 0)} net with your ${formatUsd(cashSurpassCreditAppliedUsd, 0)} Surpass credit and ${formatPoints(cashTotalPointsEarned)} earned, so burning points is still reasonable.`;
+    }
+    return `Close call — cash edges out points by ${formatUsd(deltaAbs, 0)} net after ${formatPoints(cashTotalPointsEarned)} earned, so burning points is still reasonable.`;
+  }
+
+  if (cashSurpassCreditAppliedUsd > 0) {
+    return `Cash saves ${formatUsd(deltaAbs, 0)} net once your ${formatUsd(cashSurpassCreditAppliedUsd, 0)} Surpass credit and ${formatPoints(cashTotalPointsEarned)} earned are counted.`;
+  }
+  if (cashVsPointsNetDeltaUsd <= -1) {
+    return `Cash saves ${formatUsd(deltaAbs, 0)} net after counting ${formatPoints(cashTotalPointsEarned)} earned on a paid stay.`;
+  }
+  return `Low net return on points (${formatCpp(trueNetCppUsd)}) — better to pay cash and save points for a stronger stay.`;
 }
 
 export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvaluationSummary {
@@ -312,17 +415,63 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
   const awardOutlayNetOfEarnedPoints =
     pointsStay.hotelCashAfterCreditUsd - pointsStay.hotelPointsEarnedValueUsd;
 
+  const netCashAdvantageUsd = Math.max(
+    0,
+    cashOutlayNetOfEarnedPoints - awardOutlayNetOfEarnedPoints,
+  );
+
   const trueNetCppUsd =
-    totalPointsRedeemed > 0
-      ? Math.max(0, cashOutlayNetOfEarnedPoints - awardOutlayNetOfEarnedPoints) /
-        totalPointsRedeemed
+    totalPointsRedeemed > 0 ? netCashAdvantageUsd / totalPointsRedeemed : 0;
+
+  const pointsVerdictThresholds = resolvePointsVerdictThresholds(
+    assumptions.pointsValuationPreset,
+    pointValuationUsd,
+  );
+
+  const EPS = 1e-9;
+  let pointsVerdict: PointsVerdict;
+  if (totalPointsRedeemed <= 0) {
+    pointsVerdict = 'pay_cash';
+  } else if (trueNetCppUsd + EPS >= pointsVerdictThresholds.usePointsAtOrAboveUsd) {
+    pointsVerdict = 'use_points';
+  } else if (trueNetCppUsd + EPS >= pointsVerdictThresholds.payCashBelowUsd) {
+    pointsVerdict = 'fair_tossup';
+  } else {
+    pointsVerdict = 'pay_cash';
+  }
+
+  const breakEvenPointsTotal =
+    pointValuationUsd > 0 && netCashAdvantageUsd > 0
+      ? Math.floor(netCashAdvantageUsd / pointValuationUsd)
       : 0;
+  const breakEvenPointsPerNight =
+    breakEvenPointsTotal > 0
+      ? Math.floor(breakEvenPointsTotal / Math.max(1, paidPointNights))
+      : 0;
+
+  const resortFeeWaiverSavingsUsd = cashResortFees > 0 ? cashResortFees : 0;
+  const showFifthNightNudge =
+    nights === 4 && isTierFifthNightFreeEligible(effectiveTier.id);
 
   const recommendedBookingMode: BookingMode =
     pointsStay.netEffectiveHotelCostUsd < cashStay.netEffectiveHotelCostUsd ? 'points' : 'cash';
 
   const cashVsPointsNetDeltaUsd =
     cashStay.netEffectiveHotelCostUsd - pointsStay.netEffectiveHotelCostUsd;
+
+  const fifthNightFreePointSavings = freeNightsApplied * pointsPerNight;
+  const pointsVerdictLabel = getPointsVerdictLabel(pointsVerdict);
+  const pointsVerdictReason = buildPointsVerdictReason({
+    verdict: pointsVerdict,
+    totalPointsRedeemed,
+    trueNetCppUsd,
+    cashVsPointsNetDeltaUsd,
+    resortFeeWaiverSavingsUsd,
+    freeNightsApplied,
+    fifthNightFreePointSavings,
+    cashSurpassCreditAppliedUsd: cashStay.surpassCreditAppliedUsd,
+    cashTotalPointsEarned: cashStay.totalHotelPointsEarned,
+  });
 
   return {
     brand,
@@ -335,10 +484,18 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
     activeStay,
     headlineCppUsd,
     trueNetCppUsd,
+    pointsVerdict,
+    pointsVerdictLabel,
+    pointsVerdictReason,
+    pointsVerdictThresholds,
+    breakEvenPointsTotal,
+    breakEvenPointsPerNight,
+    resortFeeWaiverSavingsUsd,
+    showFifthNightNudge,
     recommendedBookingMode,
     cashVsPointsNetDeltaUsd,
     resortFeeSavingsOnPointsUsd: cashResortFees,
-    fifthNightFreePointSavings: freeNightsApplied * pointsPerNight,
+    fifthNightFreePointSavings,
   };
 }
 

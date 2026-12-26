@@ -4,7 +4,68 @@ import type {
   HiltonHotelTierProfile,
   HiltonTierId,
   HiltonTierRule,
+  PointsValuationPresetConfig,
+  PointsValuationPresetId,
 } from '../types/optimizer';
+
+export const HILTON_POINT_VALUATION_PRESET_ORDER: PointsValuationPresetId[] = [
+  'saver',
+  'balanced',
+  'burn',
+];
+
+export const HILTON_POINT_VALUATION_PRESETS: Record<
+  PointsValuationPresetId,
+  PointsValuationPresetConfig
+> = {
+  saver: {
+    id: 'saver',
+    label: 'Saver (0.50¢)',
+    shortLabel: 'Saver',
+    pointValuationUsd: 0.005,
+    payCashBelowUsd: 0.0045,
+    usePointsAtOrAboveUsd: 0.006,
+    description: 'Hold points for stronger redemptions (0.60¢+ Use Points)',
+  },
+  balanced: {
+    id: 'balanced',
+    label: 'Balanced (0.40¢)',
+    shortLabel: 'Balanced',
+    pointValuationUsd: 0.004,
+    payCashBelowUsd: 0.0035,
+    usePointsAtOrAboveUsd: 0.005,
+    description: 'Default everyday benchmark for large point balances (0.50¢+ Use Points)',
+  },
+  burn: {
+    id: 'burn',
+    label: 'Burn (0.35¢)',
+    shortLabel: 'Burn',
+    pointValuationUsd: 0.0035,
+    payCashBelowUsd: 0.003,
+    usePointsAtOrAboveUsd: 0.0045,
+    description: 'Spend down a large balance more freely (0.45¢+ Use Points)',
+  },
+};
+
+export function normalizePointsValuationPreset(
+  val: unknown,
+): PointsValuationPresetId {
+  if (val === 'saver' || val === 'balanced' || val === 'burn') {
+    return val;
+  }
+  return 'balanced';
+}
+
+export function matchPointsValuationPresetByUsd(
+  pointValuationUsd: number,
+): PointsValuationPresetId | null {
+  for (const id of HILTON_POINT_VALUATION_PRESET_ORDER) {
+    if (Math.abs(pointValuationUsd - HILTON_POINT_VALUATION_PRESETS[id].pointValuationUsd) < 1e-6) {
+      return id;
+    }
+  }
+  return null;
+}
 
 export const HILTON_2026_POLICY_FLAGS = {
   effectiveDateLabel: 'January 1, 2026',
@@ -15,7 +76,8 @@ export const HILTON_2026_POLICY_FLAGS = {
   fifthNightFreeBlockSize: 5,
   awardStayResortFeeUsd: 0,
   myWayMaxGuestsPerRoom: 2,
-  defaultPointValuationUsd: 0.005,
+  defaultPointValuationUsd: 0.004,
+  defaultPointValuationPreset: 'balanced' as PointsValuationPresetId,
   defaultWearAndTearPerMileUsd: 0.2,
   defaultIrsMileageRate2026Usd: 0.76,
   irsMileageCitation: 'IRS IR-2026-29 ($0.76/mi, eff. Jul 1 – Dec 31, 2026)',

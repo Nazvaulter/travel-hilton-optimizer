@@ -32,6 +32,10 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     expect(state.wallet.amexHiltonSurpass).toBe(true);
     expect(state.wallet.americanAirlinesCard).toBe(true);
     expect(state.wallet.unitedAirlinesCard).toBe(true);
+    expect(HILTON_2026_POLICY_FLAGS.defaultPointValuationUsd).toBe(0.004);
+    expect(HILTON_2026_POLICY_FLAGS.defaultPointValuationPreset).toBe('balanced');
+    expect(state.assumptions.pointValuationUsd).toBe(0.004);
+    expect(state.assumptions.pointsValuationPreset).toBe('balanced');
     expect(HILTON_2026_POLICY_FLAGS.defaultIrsMileageRate2026Usd).toBe(0.76);
   });
 
@@ -660,5 +664,167 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     expect(withStop.breakEven.flyStandardMaxRoundTripFarePerPerson!).toBeGreaterThan(
       withoutStop.breakEven.flyStandardMaxRoundTripFarePerPerson!,
     );
+  });
+
+  it('classifies pointsVerdict bands across balanced (0.40c), saver (0.50c), and burn (0.35c) modes', () => {
+    // Clean stay: 4 nights @ $200/nt, 0% tax, no resort fee, no Surpass, member -> $800 cash, 8,000 base pts earned
+    // At 0.40c/pt, forgone points = 8,000 * 0.004 = $32 -> netCashAdvantageUsd = $768
+    const makeStay = (pointsPerNight: number, preset: 'saver' | 'balanced' | 'burn', cpp: number) => {
+      const s = cloneDefaultState();
+      s.trip.nights = 4;
+      s.hilton.brandId = 'hilton';
+      s.hilton.selectedTier = 'member';
+      s.hilton.hasSurpassCard = false;
+      s.wallet.amexHiltonSurpass = false;
+      s.hilton.nightlyCashRate = 200;
+      s.hilton.taxRatePct = 0;
+      s.hilton.includeResortFee = false;
+      s.hilton.dailyResortFee = 0;
+      s.hilton.unusedQuarterlyCreditsCount = 0;
+      s.hilton.awardIncidentalsUsd = 0;
+      s.hilton.pointsPerNight = pointsPerNight;
+      s.assumptions.pointsValuationPreset = preset;
+      s.assumptions.pointValuationUsd = cpp;
+      return calculateHotelStayEvaluation(s);
+    };
+
+    // Balanced (0.40c): <0.35c = pay_cash, 0.35c-0.49c = fair_tossup, >=0.50c = use_points
+    // 60,000/nt (240k total) -> 768 / 240,000 = 0.0032 (0.32c) -> pay_cash
+    const balPayCash = makeStay(60000, 'balanced', 0.004);
+    expect(balPayCash.trueNetCppUsd).toBeCloseTo(0.0032, 6);
+    expect(balPayCash.pointsVerdict).toBe('pay_cash');
+    expect(balPayCash.pointsVerdictLabel).toBe('Pay Cash');
+
+    // 48,000/nt (192k total) -> 768 / 192,000 = 0.0040 (0.40c) -> fair_tossup
+    const balFair = makeStay(48000, 'balanced', 0.004);
+    expect(balFair.trueNetCppUsd).toBeCloseTo(0.004, 6);
+    expect(balFair.pointsVerdict).toBe('fair_tossup');
+    expect(balFair.pointsVerdictLabel).toBe('Fair — OK to Use Points');
+
+    // 38,400/nt (153.6k total) -> 768 / 153,600 = 0.0050 (0.50c) -> use_points
+    const balUsePoints = makeStay(38400, 'balanced', 0.004);
+    expect(balUsePoints.trueNetCppUsd).toBeCloseTo(0.005, 6);
+    expect(balUsePoints.pointsVerdict).toBe('use_points');
+    expect(balUsePoints.pointsVerdictLabel).toBe('Use Points');
+
+    // Saver (0.50c): thresholds shift to <0.45c / 0.45c-0.59c / >=0.60c
+    // Forgone pts = 8,000 * 0.005 = $40 -> netCashAdvantageUsd = $760
+    // 38,000/nt (152k total) -> 760 / 152,000 = 0.0050 (0.50c) -> fair_tossup in saver (would be use_points in balanced)
+    const saverFair = makeStay(38000, 'saver', 0.005);
+    expect(saverFair.trueNetCppUsd).toBeCloseTo(0.005, 6);
+    expect(saverFair.pointsVerdict).toBe('fair_tossup');
+
+    // 31,000/nt (124k total) -> 760 / 124,000 = 0.006129 -> use_points in saver
+    const saverUse = makeStay(31000, 'saver', 0.005);
+    expect(saverUse.pointsVerdict).toBe('use_points');
+
+    // 45,000/nt (180k total) -> 760 / 180,000 = 0.00422 -> pay_cash in saver
+    const saverPayCash = makeStay(45000, 'saver', 0.005);
+    expect(saverPayCash.pointsVerdict).toBe('pay_cash');
+
+    // Burn (0.35c): thresholds shift to <0.30c / 0.30c-0.44c / >=0.45c
+    // Forgone pts = 8,000 * 0.0035 = $28 -> netCashAdvantageUsd = $772
+    // 42,000/nt (168k total) -> 772 / 168,000 = 0.004595 -> use_points in burn
+    const burnUse = makeStay(42000, 'burn', 0.0035);
+    expect(burnUse.pointsVerdict).toBe('use_points');
+
+    // 60,000/nt (240k total) -> 772 / 240,000 = 0.003217 -> fair_tossup in burn (was pay_cash in balanced)
+    const burnFair = makeStay(60000, 'burn', 0.0035);
+    expect(burnFair.pointsVerdict).toBe('fair_tossup');
+
+    // 70,000/nt (280k total) -> 772 / 280,000 = 0.002757 -> pay_cash in burn
+    const burnPayCash = makeStay(70000, 'burn', 0.0035);
+    expect(burnPayCash.pointsVerdict).toBe('pay_cash');
+  });
+
+  it('computes exact breakEvenPointsTotal and breakEvenPointsPerNight accounting for taxes, resort fees, Surpass credit, forgone points, and 5th Night Free', () => {
+    const state = cloneDefaultState();
+    state.trip.nights = 4;
+    state.hilton.brandId = 'hilton';
+    state.hilton.selectedTier = 'diamond';
+    state.hilton.hasSurpassCard = true;
+    state.wallet.amexHiltonSurpass = true;
+    state.hilton.payWithSurpassCard = true;
+    state.hilton.nightlyCashRate = 200; // $800 room
+    state.hilton.taxRatePct = 10; // $80 tax
+    state.hilton.includeResortFee = true;
+    state.hilton.dailyResortFee = 40; // $160 resort fee -> $1,040 gross
+    state.hilton.unusedQuarterlyCreditsCount = 1; // -$50 Surpass credit -> $990 cash after credit
+    state.hilton.awardIncidentalsUsd = 0;
+    state.assumptions.pointValuationUsd = 0.004;
+    state.assumptions.pointsValuationPreset = 'balanced';
+
+    // Cash points earned: 10x base (8,000) + 10x Diamond (8,000) + 12x Surpass on $1,040 (12,480) = 28,480 pts
+    // Forgone points value @ 0.40c = $113.92
+    // Net cash advantage = $990 - $113.92 = $876.08 -> breakEvenPointsTotal = floor(876.08 / 0.004) = 219,020 pts
+    const eval4n = calculateHotelStayEvaluation(state);
+    expect(eval4n.resortFeeWaiverSavingsUsd).toBe(160);
+    expect(eval4n.breakEvenPointsTotal).toBe(219020);
+    expect(eval4n.breakEvenPointsPerNight).toBe(Math.floor(219020 / 4)); // 54,755
+
+    // At breakEvenPointsPerNight, Points net <= Cash net
+    const atBreakEven = structuredClone(state);
+    atBreakEven.hilton.pointsPerNight = eval4n.breakEvenPointsPerNight;
+    const atEval = calculateHotelStayEvaluation(atBreakEven);
+    expect(atEval.pointsStay.netEffectiveHotelCostUsd).toBeLessThanOrEqual(
+      atEval.cashStay.netEffectiveHotelCostUsd + 1e-6,
+    );
+
+    // 1 point/night above break-even, Cash beats Points
+    const aboveBreakEven = structuredClone(state);
+    aboveBreakEven.hilton.pointsPerNight = eval4n.breakEvenPointsPerNight + 1;
+    const aboveEval = calculateHotelStayEvaluation(aboveBreakEven);
+    expect(aboveEval.cashStay.netEffectiveHotelCostUsd).toBeLessThan(
+      aboveEval.pointsStay.netEffectiveHotelCostUsd,
+    );
+
+    // On a 5-night stay (Silver+), paidPointNights = 4, so breakEvenPointsPerNight divides by 4 paid nights
+    const stay5n = structuredClone(state);
+    stay5n.trip.nights = 5;
+    const eval5n = calculateHotelStayEvaluation(stay5n);
+    expect(eval5n.resortFeeWaiverSavingsUsd).toBe(200);
+    expect(eval5n.pointsStay.paidPointNights).toBe(4);
+    expect(eval5n.breakEvenPointsPerNight).toBe(Math.floor(eval5n.breakEvenPointsTotal / 4));
+
+    // When resort fee is disabled, resortFeeWaiverSavingsUsd is 0
+    const noResort = structuredClone(state);
+    noResort.hilton.includeResortFee = false;
+    expect(calculateHotelStayEvaluation(noResort).resortFeeWaiverSavingsUsd).toBe(0);
+  });
+
+  it('sets showFifthNightNudge strictly when nights === 4 and effective tier is Silver+', () => {
+    // 4 nights + Diamond -> true
+    const fourNightDiamond = cloneDefaultState();
+    fourNightDiamond.trip.nights = 4;
+    fourNightDiamond.hilton.selectedTier = 'diamond';
+    expect(calculateHotelStayEvaluation(fourNightDiamond).showFifthNightNudge).toBe(true);
+
+    // 4 nights + Silver (no Surpass) -> true
+    const fourNightSilver = cloneDefaultState();
+    fourNightSilver.trip.nights = 4;
+    fourNightSilver.hilton.selectedTier = 'silver';
+    fourNightSilver.hilton.hasSurpassCard = false;
+    fourNightSilver.wallet.amexHiltonSurpass = false;
+    expect(calculateHotelStayEvaluation(fourNightSilver).showFifthNightNudge).toBe(true);
+
+    // 4 nights + Member (no Surpass) -> false
+    const fourNightMember = structuredClone(fourNightSilver);
+    fourNightMember.hilton.selectedTier = 'member';
+    expect(calculateHotelStayEvaluation(fourNightMember).showFifthNightNudge).toBe(false);
+
+    // 4 nights + Member WITH Surpass (effective tier upgraded to Gold) -> true
+    const fourNightMemberSurpass = structuredClone(fourNightMember);
+    fourNightMemberSurpass.hilton.hasSurpassCard = true;
+    fourNightMemberSurpass.wallet.amexHiltonSurpass = true;
+    expect(calculateHotelStayEvaluation(fourNightMemberSurpass).showFifthNightNudge).toBe(true);
+
+    // 3 nights or 5 nights + Diamond -> false
+    const threeNight = structuredClone(fourNightDiamond);
+    threeNight.trip.nights = 3;
+    expect(calculateHotelStayEvaluation(threeNight).showFifthNightNudge).toBe(false);
+
+    const fiveNight = structuredClone(fourNightDiamond);
+    fiveNight.trip.nights = 5;
+    expect(calculateHotelStayEvaluation(fiveNight).showFifthNightNudge).toBe(false);
   });
 });

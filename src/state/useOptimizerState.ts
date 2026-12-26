@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
+  HILTON_POINT_VALUATION_PRESETS,
   getHiltonBrandById,
   getHiltonHotelTierById,
   getHiltonHotelTierForBrand,
+  matchPointsValuationPresetByUsd,
+  normalizePointsValuationPreset,
 } from '../constants/hilton2026';
 import {
   createDefaultOptimizerState,
@@ -154,12 +157,20 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     };
   }
 
+  const mergedAssumptions: GlobalAssumptions = {
+    ...defaults.assumptions,
+    ...(candidate.assumptions ?? {}),
+    pointsValuationPreset: normalizePointsValuationPreset(
+      candidate.assumptions?.pointsValuationPreset ?? defaults.assumptions.pointsValuationPreset,
+    ),
+  };
+
   return {
     version: 2,
     chosenMode: chosen,
     wallet: { ...defaults.wallet, ...(candidate.wallet ?? {}) },
     trip: mergedTrip,
-    assumptions: { ...defaults.assumptions, ...(candidate.assumptions ?? {}) },
+    assumptions: mergedAssumptions,
     drive: { ...defaults.drive, ...(candidate.drive ?? {}) },
     flyBudget: mergedFlyBudget,
     flyStandard: mergedFlyStandard,
@@ -299,10 +310,25 @@ export function useOptimizerState() {
   };
 
   const updateAssumptions = (patch: Partial<GlobalAssumptions>) => {
-    setState((prev) => ({
-      ...prev,
-      assumptions: { ...prev.assumptions, ...patch },
-    }));
+    setState((prev) => {
+      const next: GlobalAssumptions = { ...prev.assumptions, ...patch };
+      if (patch.pointsValuationPreset !== undefined) {
+        const normalizedPreset = normalizePointsValuationPreset(patch.pointsValuationPreset);
+        next.pointsValuationPreset = normalizedPreset;
+        if (patch.pointValuationUsd === undefined) {
+          next.pointValuationUsd = HILTON_POINT_VALUATION_PRESETS[normalizedPreset].pointValuationUsd;
+        }
+      } else if (patch.pointValuationUsd !== undefined) {
+        const matched = matchPointsValuationPresetByUsd(patch.pointValuationUsd);
+        if (matched) {
+          next.pointsValuationPreset = matched;
+        }
+      }
+      return {
+        ...prev,
+        assumptions: next,
+      };
+    });
   };
 
   const updateDrive = (patch: Partial<DriveInputs>) => {

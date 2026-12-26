@@ -86,6 +86,7 @@ export function createDefaultOptimizerState(now: Date = new Date()): OptimizerSt
       useIrsStandardRate: false,
       irsPerMileRate: HILTON_2026_POLICY_FLAGS.defaultIrsMileageRate2026Usd,
       pointValuationUsd: HILTON_2026_POLICY_FLAGS.defaultPointValuationUsd,
+      pointsValuationPreset: HILTON_2026_POLICY_FLAGS.defaultPointValuationPreset,
       includeTimeValue: false,
       valueOfTimePerHour: 0,
       fuelGrade: 'regular',

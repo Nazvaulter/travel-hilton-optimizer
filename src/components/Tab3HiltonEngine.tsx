@@ -6,7 +6,11 @@ import {
   HILTON_2026_TIERS,
   HILTON_HOTEL_TIER_ORDER,
   HILTON_HOTEL_TIERS,
+  HILTON_POINT_VALUATION_PRESET_ORDER,
+  HILTON_POINT_VALUATION_PRESETS,
   getHiltonHotelTierForBrand,
+  matchPointsValuationPresetByUsd,
+  normalizePointsValuationPreset,
 } from '../constants/hilton2026';
 import { buildHiltonSearchUrl } from '../services/deepLinks';
 import type {
@@ -48,12 +52,31 @@ const STANDARD_10X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDoll
 const REDUCED_5X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 5);
 const EXTENDED_3X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 3);
 
-const CPP_QUICK_VALUES = [
-  { label: '0.40¢', value: 0.004 },
-  { label: '0.50¢', value: 0.005 },
-  { label: '0.60¢', value: 0.006 },
-  { label: '0.70¢', value: 0.007 },
-];
+function computeGaugePointerPct(
+  trueNetCppUsd: number,
+  payCashBelowUsd: number,
+  usePointsAtOrAboveUsd: number,
+): number {
+  const span = Math.max(0.0005, usePointsAtOrAboveUsd - payCashBelowUsd);
+  const minUsd = payCashBelowUsd - span;
+  const maxUsd = usePointsAtOrAboveUsd + span;
+  if (trueNetCppUsd <= minUsd) return 2;
+  if (trueNetCppUsd >= maxUsd) return 98;
+
+  let pct: number;
+  if (trueNetCppUsd < payCashBelowUsd) {
+    pct = ((trueNetCppUsd - minUsd) / (payCashBelowUsd - minUsd)) * (100 / 3);
+  } else if (trueNetCppUsd < usePointsAtOrAboveUsd) {
+    pct =
+      100 / 3 +
+      ((trueNetCppUsd - payCashBelowUsd) / (usePointsAtOrAboveUsd - payCashBelowUsd)) * (100 / 3);
+  } else {
+    pct =
+      200 / 3 +
+      ((trueNetCppUsd - usePointsAtOrAboveUsd) / (maxUsd - usePointsAtOrAboveUsd)) * (100 / 3);
+  }
+  return Math.max(2, Math.min(98, pct));
+}
 
 function formatShortTimestamp(iso?: string | null): string | null {
   if (!iso) return null;
@@ -97,10 +120,29 @@ export function Tab3HiltonEngine({
 }: Tab3HiltonEngineProps) {
   const [showStayTuning, setShowStayTuning] = useState(false);
   const [showCardAndYtd, setShowCardAndYtd] = useState(false);
+  const [showCppMathDrawer, setShowCppMathDrawer] = useState(false);
 
   const { trip, assumptions, hilton, ytd, wallet, chosenMode } = state;
   const { hotel, tiersAndMilestones } = results;
   const { cashStay, pointsStay, multipliers, effectiveTier } = hotel;
+
+  const activePresetId = normalizePointsValuationPreset(assumptions.pointsValuationPreset);
+  const activePreset = HILTON_POINT_VALUATION_PRESETS[activePresetId];
+  const matchedPresetByUsd = matchPointsValuationPresetByUsd(assumptions.pointValuationUsd);
+  const isCustomValuation = matchedPresetByUsd === null;
+  const { payCashBelowUsd, usePointsAtOrAboveUsd } = hotel.pointsVerdictThresholds;
+  const gaugePointerPct = computeGaugePointerPct(
+    hotel.trueNetCppUsd,
+    payCashBelowUsd,
+    usePointsAtOrAboveUsd,
+  );
+  const lowCentsLabel = (payCashBelowUsd * 100).toFixed(2);
+  const fairHighCentsLabel = (Math.max(payCashBelowUsd, usePointsAtOrAboveUsd - 0.0001) * 100).toFixed(2);
+  const highCentsLabel = (usePointsAtOrAboveUsd * 100).toFixed(2);
+  const hasAnyPointsPerkNudge =
+    hotel.showFifthNightNudge ||
+    pointsStay.freeNightsApplied > 0 ||
+    hotel.resortFeeWaiverSavingsUsd > 0;
 
   const destinationDisplay = formatPlaceDisplay(trip.destination) || trip.destination;
   const activeHotelTier = getHiltonHotelTierForBrand(hotel.brand.id);
@@ -337,6 +379,14 @@ export function Tab3HiltonEngine({
                 })
               }
             />
+            <span
+              id="points-breakeven-helper"
+              className="points-breakeven-helper tabular-nums"
+            >
+              {hotel.breakEvenPointsTotal > 0
+                ? `Cash wins unless points are ≤ ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night)`
+                : 'Cash wins at any positive points rate (0 pts break-even)'}
+            </span>
             <span className="field-hint tabular-nums">
               Typical {activeHotelTier.label} range: {activeHotelTier.pointsRangeLabel}
             </span>
@@ -366,78 +416,165 @@ export function Tab3HiltonEngine({
             </select>
           </div>
         </div>
-
-        {/* Plain-English Cash vs. Points Verdict */}
-        <div
-          className="paper-panel verdict-callout tabular-nums"
-          style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              flexWrap: 'wrap',
-              gap: '0.5rem',
-            }}
-          >
-            <strong style={{ fontSize: '0.95rem', color: 'var(--ink-primary)' }}>
-              {pointsDeltaAbs < 0.5
-                ? 'Cash and Points are essentially tied on net value'
-                : pointsWins
-                  ? `Points Stay saves ${formatUsd(pointsDeltaAbs, 0)} vs. Cash Stay`
-                  : `Cash Stay saves ${formatUsd(pointsDeltaAbs, 0)} vs. Points Stay`}
-            </strong>
-            <span id="live-total-multiplier" className="text-navy" style={{ fontSize: '0.875rem', fontWeight: 600 }}>
-              Cash Earn: {multipliers.totalPerDollar}x ({multipliers.basePerDollar}x base +{' '}
-              {multipliers.eliteBonusPerDollar}x {effectiveTier.shortName} +{' '}
-              {multipliers.surpassPerDollar}x Surpass)
-            </span>
-          </div>
-
-          {pointsStay.freeNightsApplied > 0 ? (
-            <div id="fifth-night-free-banner" className="text-savings" style={{ fontSize: '0.875rem' }}>
-              <strong>5th Night Free Active ({effectiveTier.shortName}+):</strong>{' '}
-              {pointsStay.freeNightsApplied} free award{' '}
-              {pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'} applied on your{' '}
-              {trip.nights}-night stay — saves{' '}
-              <strong>{formatPoints(hotel.fifthNightFreePointSavings)}</strong>
-              {hotel.resortFeeSavingsOnPointsUsd > 0
-                ? ` plus ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in waived resort fees.`
-                : '.'}
-            </div>
-          ) : (
-            <div style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
-              {effectiveTier.id === 'member'
-                ? 'Silver or higher elite status is required for 5th Night Free on award stays.'
-                : `5th Night Free activates automatically on all-points stays of 5+ nights (current stay: ${trip.nights} nights).`}
-            </div>
-          )}
-        </div>
       </section>
 
-      {/* Core Answer First: Cash Stay vs. Points Stay Comparison Table */}
-      <section className="sub-section">
+      {/* Core Answer First: Cash Stay vs. Points Stay Card */}
+      <section className="sub-section" id="cash-vs-points-card">
         <div className="sub-section-head">
           <div>
-            <h3 className="sub-section-title">Cash Stay vs. Points Stay Comparison</h3>
+            <h3 className="sub-section-title">Cash Stay vs. Points Stay</h3>
             <span className="sub-section-caption tabular-nums">
-              Point value: {formatCpp(assumptions.pointValuationUsd)} | Headline:{' '}
-              {formatCpp(hotel.headlineCppUsd)} | True Net:{' '}
-              <strong id="hilton-true-net-cpp" style={{ color: 'var(--ink-primary)' }}>
-                {formatCpp(hotel.trueNetCppUsd)}
-              </strong>
+              Benchmark: {formatCpp(assumptions.pointValuationUsd)} (
+              {isCustomValuation ? 'Custom' : activePreset.shortLabel})
             </span>
           </div>
 
           <div className="tabular-nums" style={{ fontSize: '0.875rem', color: 'var(--ink-secondary)' }}>
             Net Spread:{' '}
             <strong style={{ color: 'var(--ink-primary)' }}>
-              {pointsWins
-                ? `Points lower by ${formatUsd(pointsDeltaAbs, 2)}`
-                : `Cash lower by ${formatUsd(pointsDeltaAbs, 2)}`}
+              {pointsDeltaAbs < 0.5
+                ? 'Tied'
+                : pointsWins
+                  ? `Points lower by ${formatUsd(pointsDeltaAbs, 2)}`
+                  : `Cash lower by ${formatUsd(pointsDeltaAbs, 2)}`}
             </strong>
           </div>
+        </div>
+
+        {/* Plain-English Verdict Badge, 3-Zone Gauge & Active Smart Nudges */}
+        <div className="paper-panel verdict-card tabular-nums">
+          <div className="verdict-card-head">
+            <span
+              id="hilton-points-verdict-badge"
+              className={`verdict-badge verdict-badge--${hotel.pointsVerdict}`}
+            >
+              {hotel.pointsVerdictLabel}
+            </span>
+            <p id="hilton-points-verdict-reason" className="verdict-reason">
+              {hotel.pointsVerdictReason}
+            </p>
+          </div>
+
+          {/* 3-Zone Horizontal Gauge Bar */}
+          <div
+            id="hilton-points-gauge"
+            className="points-gauge"
+            role="img"
+            aria-label={`Points value gauge: ${hotel.pointsVerdictLabel} at ${formatCpp(hotel.trueNetCppUsd)} true net value per point. Below ${lowCentsLabel} cents pay cash, ${lowCentsLabel} to ${fairHighCentsLabel} cents fair, ${highCentsLabel} cents and above use points.`}
+          >
+            <div className="points-gauge-track">
+              <div className="points-gauge-zone points-gauge-zone--pay_cash" />
+              <div className="points-gauge-zone points-gauge-zone--fair_tossup" />
+              <div className="points-gauge-zone points-gauge-zone--use_points" />
+              <span
+                id="hilton-points-gauge-pointer"
+                className={`points-gauge-pointer points-gauge-pointer--${hotel.pointsVerdict}`}
+                style={{ left: `${gaugePointerPct.toFixed(1)}%` }}
+                title={`True Net CPP: ${formatCpp(hotel.trueNetCppUsd)}`}
+              />
+            </div>
+            <div className="points-gauge-labels">
+              <span
+                className={`points-gauge-label points-gauge-label--left ${
+                  hotel.pointsVerdict === 'pay_cash' ? 'active' : ''
+                }`}
+              >
+                &lt;{lowCentsLabel}¢ Pay Cash
+              </span>
+              <span
+                className={`points-gauge-label points-gauge-label--center ${
+                  hotel.pointsVerdict === 'fair_tossup' ? 'active' : ''
+                }`}
+              >
+                {lowCentsLabel}¢–{fairHighCentsLabel}¢ OK / Fair
+              </span>
+              <span
+                className={`points-gauge-label points-gauge-label--right ${
+                  hotel.pointsVerdict === 'use_points' ? 'active' : ''
+                }`}
+              >
+                {highCentsLabel}¢+ Use Points
+              </span>
+            </div>
+          </div>
+
+          {/* Contextual 1-Line Smart Nudges (rendered only when active) */}
+          {hasAnyPointsPerkNudge ? (
+            <ul className="smart-nudges-list" aria-label="Points booking tips">
+              {pointsStay.freeNightsApplied > 0 ? (
+                <li id="fifth-night-free-banner" className="smart-nudge-item text-savings">
+                  <strong>5th Night Free active ({effectiveTier.shortName}+):</strong>{' '}
+                  {pointsStay.freeNightsApplied} free award{' '}
+                  {pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'} on your {trip.nights}
+                  -night stay saves {formatPoints(hotel.fifthNightFreePointSavings)}.
+                </li>
+              ) : null}
+              {hotel.showFifthNightNudge ? (
+                <li id="nudge-fifth-night" className="smart-nudge-item">
+                  <strong>4-night trip tip:</strong> A 5th consecutive night on 100% points costs 0
+                  extra points with {effectiveTier.shortName}+ 5th Night Free.
+                </li>
+              ) : null}
+              {hotel.resortFeeWaiverSavingsUsd > 0 ? (
+                <li id="nudge-resort-fee" className="smart-nudge-item text-savings">
+                  <strong>Resort fee waived on points:</strong> Paying 100% points saves{' '}
+                  {formatUsd(hotel.resortFeeWaiverSavingsUsd, 0)} (
+                  {formatUsd(hilton.dailyResortFee, 0)}/nt × {trip.nights} nights).
+                </li>
+              ) : null}
+              <li id="nudge-standard-room-rule" className="smart-nudge-item smart-nudge-muted">
+                <strong>Standard Room rule:</strong> 5th Night Free and $0 resort fees apply only
+                to Standard Room Rewards booked 100% with points (not Points &amp; Money or Premium
+                Rooms).
+              </li>
+            </ul>
+          ) : null}
+
+          {/* Secondary Subtitle & Collapsible "Show the math" Drawer for Raw CPP */}
+          <div className="verdict-math-bar">
+            <button
+              id="btn-toggle-tab3-cpp-math"
+              type="button"
+              className="disclosure-btn math-drawer-toggle"
+              aria-expanded={showCppMathDrawer}
+              onClick={() => setShowCppMathDrawer((prev) => !prev)}
+            >
+              {showCppMathDrawer ? '- Hide the math' : '+ Show the math'}
+            </button>
+            <span id="live-total-multiplier" className="field-hint">
+              Cash Earn: {multipliers.totalPerDollar}x ({multipliers.basePerDollar}x base +{' '}
+              {multipliers.eliteBonusPerDollar}x {effectiveTier.shortName} +{' '}
+              {multipliers.surpassPerDollar}x Surpass)
+            </span>
+          </div>
+
+          {showCppMathDrawer ? (
+            <div id="tab3-cpp-math-drawer" className="verdict-math-drawer">
+              <div className="verdict-math-metrics">
+                <span>
+                  Headline CPP: <strong>{formatCpp(hotel.headlineCppUsd)}</strong>
+                </span>
+                <span className="provenance-sep">|</span>
+                <span>
+                  True Net CPP:{' '}
+                  <strong id="hilton-true-net-cpp">{formatCpp(hotel.trueNetCppUsd)}</strong>
+                </span>
+                <span className="provenance-sep">|</span>
+                <span>
+                  Break-even:{' '}
+                  <strong>
+                    {hotel.breakEvenPointsTotal.toLocaleString('en-US')} pts (~
+                    {hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/nt)
+                  </strong>
+                </span>
+              </div>
+              <p className="field-hint" style={{ margin: '0.25rem 0 0' }}>
+                True Net CPP compares your cash outlay after credits and forgone points earned
+                against the points required (valuing points at{' '}
+                {formatCpp(assumptions.pointValuationUsd)}).
+              </p>
+            </div>
+          ) : null}
         </div>
 
         <div className="table-wrap">
@@ -1058,7 +1195,8 @@ export function Tab3HiltonEngine({
             Tax: {hilton.taxRatePct.toFixed(1)}% | Resort Fee:{' '}
             {hilton.includeResortFee ? `${formatUsd(hilton.dailyResortFee)}/nt` : 'None'} | MyWay
             F&amp;B: {hilton.fnbEnabled ? `${formatUsd(hilton.dailyFnbValuePerPerson)}/guest` : 'Off'}{' '}
-            | Point Value: {formatCpp(assumptions.pointValuationUsd)}
+            | Point Value: {formatCpp(assumptions.pointValuationUsd)} (
+            {isCustomValuation ? 'Custom' : activePreset.shortLabel})
           </span>
         </div>
 
@@ -1158,13 +1296,41 @@ export function Tab3HiltonEngine({
 
               <div className="field" style={{ gridColumn: '1 / -1' }}>
                 <label className="field-label" htmlFor="input-tab3-cpp-valuation">
-                  Custom Hilton Point Valuation
-                  <span className="field-hint">
-                    {formatCpp(assumptions.pointValuationUsd)} · synced with Trip Setup
+                  <span>Hilton Point Valuation &amp; Verdict Mode</span>
+                  <span className="field-hint tabular-nums">
+                    {formatCpp(assumptions.pointValuationUsd)} ·{' '}
+                    {isCustomValuation ? 'Custom override' : activePreset.shortLabel} · synced with
+                    Trip Setup
                   </span>
                 </label>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <div style={{ flex: '1 1 150px', maxWidth: '220px' }}>
+                <div className="valuation-preset-row">
+                  <div
+                    className="segmented"
+                    role="group"
+                    aria-label="Hilton point valuation threshold preset"
+                  >
+                    {HILTON_POINT_VALUATION_PRESET_ORDER.map((presetId) => {
+                      const preset = HILTON_POINT_VALUATION_PRESETS[presetId];
+                      const isActive = !isCustomValuation && activePresetId === presetId;
+                      return (
+                        <button
+                          key={presetId}
+                          id={`btn-tab3-preset-${presetId}`}
+                          type="button"
+                          className={`seg-btn ${isActive ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateAssumptions({
+                              pointsValuationPreset: presetId,
+                              pointValuationUsd: preset.pointValuationUsd,
+                            })
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ flex: '1 1 140px', maxWidth: '200px' }}>
                     <NumericInput
                       id="input-tab3-cpp-valuation"
                       value={assumptions.pointValuationUsd}
@@ -1176,23 +1342,12 @@ export function Tab3HiltonEngine({
                       onChange={(val) => onUpdateAssumptions({ pointValuationUsd: val })}
                     />
                   </div>
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    {CPP_QUICK_VALUES.map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        className={`btn btn-sm ${
-                          Math.abs(assumptions.pointValuationUsd - item.value) < 0.0001
-                            ? 'btn-primary'
-                            : ''
-                        }`}
-                        onClick={() => onUpdateAssumptions({ pointValuationUsd: item.value })}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
                 </div>
+                <span className="field-hint tabular-nums">
+                  {isCustomValuation
+                    ? `Custom threshold bands: Pay Cash <${lowCentsLabel}¢ · Fair ${lowCentsLabel}¢–${fairHighCentsLabel}¢ · Use Points ${highCentsLabel}¢+`
+                    : activePreset.description}
+                </span>
               </div>
             </div>
           </div>

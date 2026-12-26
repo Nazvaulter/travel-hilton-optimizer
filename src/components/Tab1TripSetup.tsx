@@ -1,5 +1,11 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { HILTON_2026_POLICY_FLAGS } from '../constants/hilton2026';
+import {
+  HILTON_2026_POLICY_FLAGS,
+  HILTON_POINT_VALUATION_PRESET_ORDER,
+  HILTON_POINT_VALUATION_PRESETS,
+  matchPointsValuationPresetByUsd,
+  normalizePointsValuationPreset,
+} from '../constants/hilton2026';
 import { findNearestAirports } from '../data/usAirports';
 import { buildAaaGasPricesUrl, buildGoogleFlightsUrl } from '../services/deepLinks';
 import {
@@ -97,13 +103,6 @@ interface Tab1TripSetupProps {
   onLoadSnapshot: (snapshotState: OptimizerState) => void;
   onResetDefaults: () => void;
 }
-
-const CPP_QUICK_VALUES = [
-  { label: '0.40¢', value: 0.004 },
-  { label: '0.50¢', value: 0.005 },
-  { label: '0.60¢', value: 0.006 },
-  { label: '0.70¢', value: 0.007 },
-];
 
 export function Tab1TripSetup({
   state,
@@ -1340,11 +1339,46 @@ export function Tab1TripSetup({
                 <label className="field-label" htmlFor="input-cpp-valuation">
                   Hilton Point Valuation
                   <span className="field-hint">
-                    {formatCpp(assumptions.pointValuationUsd)} · values redeemable points earned &amp; spent
+                    {formatCpp(assumptions.pointValuationUsd)} ·{' '}
+                    {matchPointsValuationPresetByUsd(assumptions.pointValuationUsd) === null
+                      ? 'Custom'
+                      : HILTON_POINT_VALUATION_PRESETS[
+                          normalizePointsValuationPreset(assumptions.pointsValuationPreset)
+                        ].shortLabel}
                   </span>
                 </label>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <div style={{ flex: '1 1 130px' }}>
+                <div className="valuation-preset-row">
+                  <div
+                    className="segmented"
+                    role="group"
+                    aria-label="Hilton point valuation threshold preset"
+                  >
+                    {HILTON_POINT_VALUATION_PRESET_ORDER.map((presetId) => {
+                      const preset = HILTON_POINT_VALUATION_PRESETS[presetId];
+                      const matched = matchPointsValuationPresetByUsd(assumptions.pointValuationUsd);
+                      const isActive =
+                        matched !== null &&
+                        normalizePointsValuationPreset(assumptions.pointsValuationPreset) ===
+                          presetId;
+                      return (
+                        <button
+                          key={presetId}
+                          id={`btn-tab1-preset-${presetId}`}
+                          type="button"
+                          className={`seg-btn ${isActive ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateAssumptions({
+                              pointsValuationPreset: presetId,
+                              pointValuationUsd: preset.pointValuationUsd,
+                            })
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ flex: '1 1 130px', maxWidth: '185px' }}>
                     <NumericInput
                       id="input-cpp-valuation"
                       value={assumptions.pointValuationUsd}
@@ -1355,22 +1389,6 @@ export function Tab1TripSetup({
                       suffix="/pt"
                       onChange={(val) => onUpdateAssumptions({ pointValuationUsd: val })}
                     />
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
-                    {CPP_QUICK_VALUES.map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        className={`btn btn-sm ${
-                          Math.abs(assumptions.pointValuationUsd - item.value) < 0.0001
-                            ? 'btn-primary'
-                            : ''
-                        }`}
-                        onClick={() => onUpdateAssumptions({ pointValuationUsd: item.value })}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
                   </div>
                 </div>
               </div>
