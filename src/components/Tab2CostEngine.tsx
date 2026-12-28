@@ -46,6 +46,8 @@ import {
   formatCpp,
   formatHours,
   formatPoints,
+  formatReceiptPointsEarnNote,
+  formatTransportReceiptHeader,
   formatUsd,
 } from '../utils/formatters';
 import {
@@ -531,7 +533,7 @@ export function Tab2CostEngine({
   const renderLedgerReconciliation = (col: TravelModeResult) => {
     const activeStay = results.hotel.activeStay;
     const isFly = col.mode !== 'drive';
-    const receiptTitle = isFly ? `Fly (${activeTierLabel})` : 'Drive';
+    const transportHeader = formatTransportReceiptHeader(col.mode, activeTierLabel);
     const activeLines = col.lines.filter(
       (line) =>
         line.amountUsd > 0 ||
@@ -553,26 +555,27 @@ export function Tab2CostEngine({
 
         {/* Section 1: Transport */}
         <div className="ledger-group-label" style={{ paddingTop: 0 }}>
-          1. Transport ({receiptTitle})
+          {transportHeader}
         </div>
 
-        {activeLines.map((line) => (
-          <div key={line.key} className="ledger-row">
-            <div className="ledger-row-label">
-              <span>{line.label}</span>
-              {line.note || line.surpassMultiplierLabel ? (
-                <span className="ledger-row-sub">
-                  {line.note ?? ''}
-                  {line.note && line.surpassMultiplierLabel ? ' · ' : ''}
-                  {line.surpassMultiplierLabel
-                    ? `${line.surpassMultiplierLabel} (${formatPoints(line.pointsEarned)})`
-                    : ''}
-                </span>
-              ) : null}
+        {activeLines.map((line) => {
+          const earnNote = formatReceiptPointsEarnNote(line);
+          return (
+            <div key={line.key} className="ledger-row">
+              <div className="ledger-row-label">
+                <span>{line.label}</span>
+                {line.note || earnNote ? (
+                  <span className="ledger-row-sub">
+                    {line.note ?? ''}
+                    {line.note && earnNote ? ' · ' : ''}
+                    {earnNote}
+                  </span>
+                ) : null}
+              </div>
+              <span className="ledger-row-val">{formatUsd(line.amountUsd, 2)}</span>
             </div>
-            <span className="ledger-row-val">{formatUsd(line.amountUsd, 2)}</span>
-          </div>
-        ))}
+          );
+        })}
 
         {zeroLines.length > 0 ? (
           <div className="receipt-zero-note" id="step2-receipt-zero-note">

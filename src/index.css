@@ -230,6 +230,12 @@ select {
   white-space: nowrap;
 }
 
+.masthead-mode-rtline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+}
+
 .masthead-rt-tag {
   font-size: 0.8125rem;
   font-weight: 600;
@@ -2511,53 +2517,539 @@ select {
   white-space: nowrap;
 }
 
-/* Tab 4 Compact Time Trade-Off Card */
-.time-tradeoff-head {
+/* Tab 4 Dynamic Time Trade-Off Infographic */
+.time-tradeoff-infographic {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: 1.1rem;
+  border-top: 2px solid var(--rule-editorial);
+}
+
+.tti-header {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 0.5rem 1rem;
+  gap: 0.6rem 1rem;
   flex-wrap: wrap;
-  padding-bottom: 0.55rem;
+  padding-bottom: 0.7rem;
   border-bottom: 1px solid var(--rule-hairline);
 }
 
-.time-tradeoff-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.time-tradeoff-row {
+.tti-header-titles {
   display: flex;
   flex-direction: column;
   gap: 0.18rem;
-  padding: 0.65rem 0;
-  border-bottom: 1px solid var(--rule-hairline);
+  min-width: 0;
 }
 
-.time-tradeoff-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0.1rem;
+.tti-header-sub {
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
 }
 
-.time-tradeoff-mode {
+.tti-print-scale-label {
+  display: none;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.tti-scale-toggle {
+  flex-shrink: 0;
+}
+
+.tti-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-top: 0.1rem;
+}
+
+.tti-block + .tti-block {
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.tti-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.9rem;
+  flex-wrap: wrap;
+}
+
+.tti-block-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.tti-block-caption {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.tti-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.tti-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tti-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 1px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.tti-swatch--highway {
+  background-color: var(--hilton-navy);
+}
+
+.tti-swatch--buffer {
+  background-color: #4e6d94;
+}
+
+.tti-swatch--fly {
+  background-color: var(--accent-savings);
+}
+
+/* Block 1: Proportional Stay-Time Bars */
+.tti-bars-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.tti-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.tti-bar-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.tti-mode-label {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.tti-bar-stats {
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+}
+
+.tti-bar-stats strong {
+  color: var(--ink-primary);
+}
+
+.tti-stat-sep {
+  color: var(--ink-muted);
+}
+
+.tti-bar-track {
+  position: relative;
+  width: 100%;
+  height: 1.45rem;
+  background-color: var(--bg-canvas);
+  border: 1px solid #757b87;
+  border-radius: 2px;
+  display: flex;
+  overflow: hidden;
+}
+
+.tti-bar-seg {
+  height: 100%;
+  transition: width 0.2s ease;
+}
+
+.tti-bar-seg--highway {
+  background-color: var(--hilton-navy);
+}
+
+.tti-bar-seg--buffer {
+  background-color: #4e6d94;
+  border-left: 1px solid #ffffff;
+}
+
+.tti-bar-seg--fly {
+  background-color: var(--accent-savings);
+}
+
+.tti-stay-ref-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background-color: var(--ink-primary);
+  pointer-events: none;
+}
+
+.tti-bar-sub {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.tti-overnight-note {
+  color: var(--accent-champagne);
+  font-weight: 500;
+}
+
+.tti-unpriced-panel {
+  padding: 0.7rem 0.85rem;
+  background-color: var(--bg-canvas);
+  border: 1px solid #757b87;
+  border-left: 3px solid var(--accent-champagne);
+  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.tti-unpriced-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.tti-unpriced-badge {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--accent-champagne);
+  border: 1px solid var(--accent-champagne);
+  background-color: #faf6ee;
+  padding: 0.06rem 0.45rem;
+  border-radius: 2px;
+  line-height: 1.3;
+}
+
+.tti-unpriced-text {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.4;
+}
+
+.tti-unpriced-sub {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+/* Block 2: 8-Hour Road-Day Blocks (Unit Chart) */
+.tti-tiles-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.tti-tiles-row {
+  display: grid;
+  grid-template-columns: 195px minmax(0, 1fr);
+  gap: 0.4rem 0.85rem;
+  align-items: center;
+}
+
+.tti-tiles-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.06rem;
+  min-width: 0;
+}
+
+.tti-tiles-count {
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.tti-tiles-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tti-day-tile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.1rem;
+  height: 1.55rem;
+  border-radius: 2px;
+  border: 1.5px solid #757b87;
+  background-color: var(--bg-canvas);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.tti-day-tile--drive {
+  border-color: var(--hilton-navy);
+}
+
+.tti-day-tile--fly {
+  border-color: var(--accent-savings);
+}
+
+.tti-day-tile-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+}
+
+.tti-day-tile-fill--drive {
+  background-color: var(--hilton-navy);
+}
+
+.tti-day-tile-fill--fly {
+  background-color: var(--accent-savings);
+}
+
+.tti-day-tile-text {
+  position: relative;
+  z-index: 1;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.tti-tile-overflow {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  padding: 0.1rem 0.35rem;
+  border: 1px solid #757b87;
+  border-radius: 2px;
+  background-color: var(--bg-canvas);
+}
+
+.tti-tiles-summary {
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+}
+
+/* Block 3: Hourly Time-Value Benchmark Gauge */
+.tti-gauge-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 0.9rem;
+  flex-wrap: wrap;
+}
+
+.tti-gauge-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.tti-gauge-rate-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.45rem;
+}
+
+.tti-gauge-rate-primary {
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.tti-gauge-rate-combined {
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+}
+
+.tti-benchmark-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.6rem;
+  border-radius: 2px;
+  border: 1px solid var(--control-border);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tti-benchmark-badge--below {
+  color: var(--accent-savings);
+  border-color: var(--accent-savings);
+  background-color: #f3f8f4;
+}
+
+.tti-benchmark-badge--above {
+  color: var(--accent-champagne);
+  border-color: var(--accent-champagne);
+  background-color: #faf6ee;
+}
+
+.tti-benchmark-badge--high {
+  color: var(--accent-danger);
+  border-color: var(--accent-danger);
+  background-color: #fdf3f2;
+}
+
+.tti-gauge-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.25rem;
+}
+
+.tti-gauge-track {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 0.9rem;
+  border-radius: 999px;
+  border: 1px solid #6b717c;
+  background-color: var(--bg-canvas);
+}
+
+.tti-gauge-zone {
+  height: 100%;
+}
+
+.tti-gauge-zone--below {
+  background-color: #b7d7c3;
+  border-radius: 999px 0 0 999px;
+}
+
+.tti-gauge-zone--above {
+  background-color: #e6d5b8;
+  border-radius: 0 999px 999px 0;
+}
+
+.tti-gauge-dot-line {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  background-color: var(--ink-primary);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.tti-gauge-marker {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(18, 18, 18, 0.35));
+}
+
+.tti-gauge-marker--below {
+  color: var(--accent-savings);
+}
+
+.tti-gauge-marker--above {
+  color: var(--accent-champagne);
+}
+
+.tti-gauge-marker--high {
+  color: var(--accent-danger);
+}
+
+.tti-gauge-scale-labels {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 0.35rem 0.75rem;
   flex-wrap: wrap;
-  font-size: 0.9rem;
-  color: var(--ink-primary);
-}
-
-.time-tradeoff-hours {
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   color: var(--ink-secondary);
 }
 
-.time-tradeoff-desc {
+.tti-gauge-dot-label {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.tti-gut-check {
+  margin: 0.15rem 0 0;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--rule-hairline);
   font-size: 0.875rem;
   color: var(--ink-primary);
+  font-style: italic;
+  line-height: 1.45;
+}
+
+/* Savings & Neutral Banners */
+.tti-banner {
+  padding: 0.75rem 0.9rem;
+  border-radius: 2px;
+  border: 1px solid #757b87;
+  border-left-width: 4px;
+  background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.tti-banner--savings {
+  border-color: var(--accent-savings);
+  background-color: #f3f8f4;
+}
+
+.tti-banner--neutral {
+  border-color: var(--hilton-navy);
+  background-color: var(--hilton-navy-tint);
+}
+
+.tti-banner-title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+
+.tti-banner--savings .tti-banner-title {
+  color: var(--accent-savings);
+}
+
+.tti-banner--neutral .tti-banner-title {
+  color: var(--hilton-navy);
+}
+
+.tti-banner-detail {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
   line-height: 1.4;
 }
 
@@ -2745,7 +3237,7 @@ select {
   }
 
   .masthead-inner {
-    padding: 0.5rem calc(0.7rem + env(safe-area-inset-right, 0px)) 0
+    padding: 0.38rem calc(0.7rem + env(safe-area-inset-right, 0px)) 0
       calc(0.7rem + env(safe-area-inset-left, 0px));
   }
   .pwa-banner-inner {
@@ -2754,12 +3246,12 @@ select {
     font-size: 0.875rem;
   }
   .masthead-top {
-    gap: 0.1rem 0.5rem;
-    padding-bottom: 0.2rem;
+    gap: 0.05rem 0.5rem;
+    padding-bottom: 0.12rem;
   }
   .masthead-title {
     font-size: 1.0625rem;
-    line-height: 1.2;
+    line-height: 1.18;
   }
   .masthead-meta {
     width: 100%;
@@ -2780,7 +3272,7 @@ select {
     white-space: nowrap;
   }
   .masthead-mode-cell {
-    padding: 0.32rem 0.35rem;
+    padding: 0.26rem 0.35rem;
     min-height: 44px;
   }
   .masthead-mode-name {
@@ -2791,18 +3283,27 @@ select {
     font-size: 0.875rem;
     flex-direction: row;
     flex-wrap: wrap;
-    gap: 0.05rem 0.25rem;
-    margin-top: 0.06rem;
-    line-height: 1.25;
+    gap: 0.04rem 0.25rem;
+    margin-top: 0.04rem;
+    line-height: 1.22;
   }
-  .masthead-cost-sep,
-  .masthead-rt-tag,
-  .masthead-per-person {
+  .masthead-cost-sep {
     display: none;
+  }
+  .masthead-mode-rtline {
+    display: block;
+    flex-basis: 100%;
+    font-size: 0.8125rem;
+    line-height: 1.2;
+    margin-top: 0.04rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .masthead-mode-sub {
     font-size: 0.8125rem;
-    margin-top: 0.06rem;
+    margin-top: 0.04rem;
+    line-height: 1.2;
   }
   .masthead-mode-carrier {
     display: none;
@@ -2950,6 +3451,21 @@ select {
   }
   .verdict-card {
     padding: 0.9rem 0.8rem;
+  }
+  .time-tradeoff-infographic {
+    padding: 0.9rem 0.8rem;
+  }
+  .tti-tiles-row {
+    grid-template-columns: 1fr;
+    gap: 0.3rem;
+  }
+  .tti-tiles-label {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .tti-scale-toggle {
+    width: 100%;
   }
   .points-gauge-labels {
     font-size: 0.8125rem;
@@ -3264,9 +3780,27 @@ select {
   }
   .paper-panel,
   tr,
-  .time-tradeoff-row {
+  .time-tradeoff-infographic,
+  .tti-block,
+  .tti-banner {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+  .tti-scale-toggle {
+    display: none !important;
+  }
+  .tti-print-scale-label {
+    display: block !important;
+  }
+  .time-tradeoff-infographic {
+    background-color: #ffffff;
+    border: 1px solid #121212;
+    border-top-width: 2px;
+  }
+  .tti-bar-track,
+  .tti-day-tile,
+  .tti-gauge-track {
+    border-color: #121212;
   }
   thead {
     display: table-header-group;

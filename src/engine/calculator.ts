@@ -633,7 +633,7 @@ function calculateFlightGroundAndAccess(params: {
             : 'Home Airport Rideshare / Transit',
       amountUsd: homeAccessUsd,
       pointsEarned: homeAccessPoints,
-      surpassMultiplierLabel: useSurpassCard && homeAccessUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard && homeAccessUsd > 0 ? '3x card' : undefined,
       note: homeAccessMode === 'dropoff' ? 'Drop-Off ($0)' : undefined,
     },
   ];
@@ -665,7 +665,7 @@ function calculateFlightGroundAndAccess(params: {
       label: 'Destination Rideshare / Transit',
       amountUsd: destGroundUsd,
       pointsEarned: destPoints,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
     });
   } else {
     const baseRentalSubtotal = nights * clampNonNegative(dailyRentalRate);
@@ -699,7 +699,7 @@ function calculateFlightGroundAndAccess(params: {
         : 'Rental Car + Taxes/Fees',
       amountUsd: rentalTotal,
       pointsEarned: rentalPts,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
       note: useNationalExecutive
         ? `Saved $${nationalExecutiveSavingsUsd.toFixed(0)} via Emerald Club Executive`
         : undefined,
@@ -709,14 +709,14 @@ function calculateFlightGroundAndAccess(params: {
       label: 'Rental Gas',
       amountUsd: rentalFuelCost,
       pointsEarned: fuelPts,
-      surpassMultiplierLabel: useSurpassCard ? '6x U.S. Gas' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '6x U.S. gas' : undefined,
     });
     lines.push({
       key: 'dest_hotel_parking',
       label: `Hotel / City Parking (${nights}n)`,
       amountUsd: destParkingUsd,
       pointsEarned: parkingPts,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
     });
   }
 
@@ -835,7 +835,7 @@ function buildDriveColumn(
           label: `IRS Mileage Allowance (${miles.toLocaleString()} mi @ $${assumptions.irsPerMileRate.toFixed(2)}/mi)`,
           amountUsd: irsMileageUsd,
           pointsEarned: gasPoints,
-          surpassMultiplierLabel: useSurpassCard ? '6x Gas Pump Pts' : undefined,
+          surpassMultiplierLabel: useSurpassCard ? '6x gas pump' : undefined,
           note: `Includes fuel ($${pumpFuelUsd.toFixed(2)} est. at pump) & depreciation (IRS IR-2026-29)`,
         },
       ]
@@ -845,7 +845,7 @@ function buildDriveColumn(
           label: `Fuel (${miles.toLocaleString()} mi / ${mpg} MPG)`,
           amountUsd: fuelCashUsd,
           pointsEarned: gasPoints,
-          surpassMultiplierLabel: useSurpassCard ? '6x U.S. Gas' : undefined,
+          surpassMultiplierLabel: useSurpassCard ? '6x U.S. gas' : undefined,
         },
         {
           key: 'wear_and_tear',
@@ -862,7 +862,7 @@ function buildDriveColumn(
     label: 'Tolls & Road Fees',
     amountUsd: tollsUsd,
     pointsEarned: tollsPoints,
-    surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
   });
 
   if (drive.includeEnRouteStop) {
@@ -871,7 +871,7 @@ function buildDriveColumn(
       label: 'En-Route Overnight Lodging (2 nights RT · 1 each way)',
       amountUsd: enRouteHotelUsd,
       pointsEarned: enRouteHotelPoints,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
       note: `2 × $${clampNonNegative(drive.enRouteHotelUsd).toFixed(0)}/night`,
     });
     lines.push({
@@ -879,7 +879,7 @@ function buildDriveColumn(
       label: 'En-Route Road Meals (2 stops RT · 1 each way)',
       amountUsd: enRouteMealsUsd,
       pointsEarned: enRouteMealsPoints,
-      surpassMultiplierLabel: useSurpassCard ? '6x Dining' : undefined,
+      surpassMultiplierLabel: useSurpassCard ? '6x dining' : undefined,
       note: `2 × $${clampNonNegative(drive.enRouteMealsUsd).toFixed(0)}/stop`,
     });
   }
@@ -889,7 +889,7 @@ function buildDriveColumn(
     label: `Destination Parking (${nights}n)`,
     amountUsd: destParkingUsd,
     pointsEarned: destParkingPoints,
-    surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+    surpassMultiplierLabel: useSurpassCard ? '3x card' : undefined,
   });
 
   const baseTransportUsd = fuelCashUsd + wearAndTearUsd + irsMileageUsd;
@@ -1049,7 +1049,7 @@ function buildFlyBudgetColumn(
       label: `Base Airfare (${travelers} × $${flyBudget.roundTripFarePerPerson.toFixed(0)})`,
       amountUsd: baseAirfareUsd,
       pointsEarned: airfarePts,
-      surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass ? '3x card' : undefined,
       note:
         flyBudget.fareSource === 'live_serpapi'
           ? 'Live · Google Flights'
@@ -1067,7 +1067,7 @@ function buildFlyBudgetColumn(
       label: `Carry-On Bags (${travelers} × $${resolvedFees.carryOnPerPersonUsd.toFixed(0)})`,
       amountUsd: carryOnFeesUsd,
       pointsEarned: carryOnPts,
-      surpassMultiplierLabel: payAirfareOnSurpass && carryOnFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && carryOnFeesUsd > 0 ? '3x card' : undefined,
       note: resolvedFees.carryOnWaiverLabel ?? undefined,
     },
     {
@@ -1075,7 +1075,7 @@ function buildFlyBudgetColumn(
       label: `1st Checked Bag (${travelers} × $${resolvedFees.checkedBagPerPersonUsd.toFixed(0)})`,
       amountUsd: checkedBagFeesUsd,
       pointsEarned: checkedBagPts,
-      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x card' : undefined,
       note:
         resolvedFees.checkedBagWaiverLabel ??
         (!flyBudget.includeCheckedBags ? 'Not selected' : undefined),
@@ -1085,7 +1085,7 @@ function buildFlyBudgetColumn(
       label: `Seat Selection (${travelers} × $${resolvedFees.seatFeePerPersonUsd.toFixed(0)})`,
       amountUsd: seatFeesUsd,
       pointsEarned: seatPts,
-      surpassMultiplierLabel: payAirfareOnSurpass && seatFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && seatFeesUsd > 0 ? '3x card' : undefined,
     },
     ...ground.lines,
   ];
@@ -1250,7 +1250,7 @@ function buildFlyStandardColumn(
       label: `Main Cabin Airfare (${travelers} × $${flyStandard.roundTripFarePerPerson.toFixed(0)})`,
       amountUsd: baseAirfareUsd,
       pointsEarned: airfarePts,
-      surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass ? '3x card' : undefined,
       note:
         flyStandard.fareSource === 'live_serpapi'
           ? 'Live · Google Flights'
@@ -1270,7 +1270,7 @@ function buildFlyStandardColumn(
         : 'Checked Bags (Not Added)',
       amountUsd: checkedBagFeesUsd,
       pointsEarned: checkedBagPts,
-      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x' : undefined,
+      surpassMultiplierLabel: payAirfareOnSurpass && checkedBagFeesUsd > 0 ? '3x card' : undefined,
       note: resolvedFees.checkedBagWaiverLabel ?? undefined,
     },
     ...(seatFeesUsd > 0
@@ -1280,7 +1280,7 @@ function buildFlyStandardColumn(
             label: `Seat Upgrade (${travelers} × $${flyStandard.preferredSeatUpgradePerPerson.toFixed(0)})`,
             amountUsd: seatFeesUsd,
             pointsEarned: seatPts,
-            surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
+            surpassMultiplierLabel: payAirfareOnSurpass ? '3x card' : undefined,
           },
         ]
       : []),

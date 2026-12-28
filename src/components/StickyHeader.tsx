@@ -103,12 +103,14 @@ export function StickyHeader({
               <span className="masthead-net-val">
                 ({formatUsd(driveCol.netEffectiveCostUsd)} effective)
               </span>
-              <span className="masthead-rt-tag">RT total</span>
-              {trip.travelers === 2 ? (
-                <span className="masthead-per-person">
-                  · {formatUsd(driveCol.netEffectiveCostUsd / 2)}/ea
-                </span>
-              ) : null}
+              <span className="masthead-mode-rtline">
+                <span className="masthead-rt-tag">RT total</span>
+                {trip.travelers === 2 ? (
+                  <span className="masthead-per-person">
+                    {' '}· {formatUsd(driveCol.netEffectiveCostUsd / 2)}/ea
+                  </span>
+                ) : null}
+              </span>
             </div>
             <div className="masthead-mode-sub">
               <span>{formatHours(driveCol.totalTravelHours)} RT</span>
@@ -166,12 +168,14 @@ export function StickyHeader({
                   <span className="masthead-net-val">
                     ({formatUsd(flyCol.netEffectiveCostUsd)} effective)
                   </span>
-                  <span className="masthead-rt-tag">RT total</span>
-                  {trip.travelers === 2 ? (
-                    <span className="masthead-per-person">
-                      · {formatUsd(flyCol.netEffectiveCostUsd / 2)}/ea
-                    </span>
-                  ) : null}
+                  <span className="masthead-mode-rtline">
+                    <span className="masthead-rt-tag">RT total</span>
+                    {trip.travelers === 2 ? (
+                      <span className="masthead-per-person">
+                        {' '}· {formatUsd(flyCol.netEffectiveCostUsd / 2)}/ea
+                      </span>
+                    ) : null}
+                  </span>
                 </div>
                 <div className="masthead-mode-sub">
                   <span>{formatHours(flyCol.totalTravelHours)} RT door-to-door</span>
