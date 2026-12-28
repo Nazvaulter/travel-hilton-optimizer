@@ -101,14 +101,14 @@ function formatShortTimestamp(iso?: string | null): string | null {
 }
 
 function formatNearbySourceBadge(data: NearbyHiltonsApiResponse | null): string {
-  if (!data) return '0 SerpApi credits';
+  if (!data) return '0 live searches';
   const base =
     data.source === 'google_places'
-      ? 'GOOGLE PLACES'
+      ? 'Google Places'
       : data.source === 'overpass'
-        ? 'OPENSTREETMAP'
-        : 'CURATED LOCAL';
-  return data.cached ? `CACHED · ${base}` : base;
+        ? 'OpenStreetMap'
+        : 'Curated local';
+  return data.cached ? `Cached · ${base}` : base;
 }
 
 export function Tab3HiltonEngine({
@@ -629,7 +629,8 @@ export function Tab3HiltonEngine({
             <div id="tab3-cpp-math-drawer" className="verdict-math-drawer">
               <div className="verdict-math-metrics">
                 <span>
-                  Headline CPP: <strong>{formatCpp(hotel.headlineCppUsd)}</strong>
+                  Headline Value (cents per point, CPP):{' '}
+                  <strong>{formatCpp(hotel.headlineCppUsd)}</strong>
                 </span>
                 <span className="provenance-sep">|</span>
                 <span>
@@ -766,13 +767,13 @@ export function Tab3HiltonEngine({
         </div>
       </section>
 
-      {/* Proximity-Sorted Nearby Hiltons Dropdown (0 SerpApi credits) + On-Demand Live Rate Check */}
+      {/* Proximity-Sorted Nearby Hiltons Dropdown (0 live searches) + On-Demand Live Rate Check */}
       <section className="sub-section" id="nearby-hiltons-section">
         <div className="sub-section-head">
           <div>
             <h3 className="sub-section-title">Nearby Hiltons ({destinationDisplay})</h3>
             <span className="sub-section-caption tabular-nums">
-              Proximity-sorted directory &amp; 4-tier brand averages (0 SerpApi credits) ·{' '}
+              Proximity-sorted directory &amp; 4-tier brand averages (0 live searches) ·{' '}
               <span className="provenance-tag">{formatNearbySourceBadge(nearbyHiltonsData)}</span>
             </span>
           </div>
@@ -828,7 +829,7 @@ export function Tab3HiltonEngine({
                 ))}
               </optgroup>
             ) : null}
-            <optgroup label="Tier Quick-Estimate / Custom Hilton (Offline · 0 credits)">
+            <optgroup label="Tier Quick-Estimate / Custom Hilton (Offline · 0 live searches)">
               {HILTON_HOTEL_TIER_ORDER.map((tierId) => {
                 const tier = HILTON_HOTEL_TIERS[tierId];
                 return (
@@ -851,7 +852,7 @@ export function Tab3HiltonEngine({
               </strong>
               <div className="nearby-property-badges">
                 <span className="provenance-tag">
-                  {hotel.brand.basePointsPerDollar}X BASE · {hotel.brand.name}
+                  {hotel.brand.basePointsPerDollar}x base · {hotel.brand.name}
                 </span>
                 <span className="provenance-tag">{activeHotelTier.label}</span>
                 <span
@@ -963,14 +964,14 @@ export function Tab3HiltonEngine({
                 style={{ marginBottom: '0.65rem' }}
               >
                 <strong>
-                  STALE · PRIOR DATES ({hotelsData.checkInDate} to {hotelsData.checkOutDate})
+                  Prior dates ({hotelsData.checkInDate} to {hotelsData.checkOutDate})
                 </strong>{' '}
                 — Your trip dates are now {trip.startDate} to {trip.endDate}. Click Check Live Rate
                 (1 search) above to refresh Hilton rates for the current dates.
               </div>
             ) : (
               <div className="field-hint tabular-nums" style={{ marginBottom: '0.45rem' }}>
-                {hotelsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE HOTELS
+                {hotelsData.cached ? 'Cached' : 'Live'} · Google Hotels
                 {hotelsFetchedLabel ? ` · ${hotelsFetchedLabel}` : ''}
               </div>
             )}
@@ -992,7 +993,7 @@ export function Tab3HiltonEngine({
                   >
                     <div className="hotel-card-top">
                       <span className="provenance-tag">
-                        {prop.basePointsPerDollar}X BASE · {prop.brandName}
+                        {prop.basePointsPerDollar}x base · {prop.brandName}
                       </span>
                       <strong className="text-navy">{formatUsd(prop.nightlyRateUsd)}/nt</strong>
                     </div>
@@ -1016,13 +1017,13 @@ export function Tab3HiltonEngine({
             <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
               Next weekly allotment unlocks{' '}
               {hotelsData?.nextUnlockDate ?? quotaNotice?.nextUnlockDate ?? 'next week'}. Select
-              any property or tier average above (0 credits) or enter your exact rate from
+              any property or tier average above (0 live searches) or enter your exact rate from
               Hilton.com.
             </p>
           </div>
         ) : (
           <p className="field-hint" style={{ margin: 0 }}>
-            Selecting any nearby property or tier above uses 0 SerpApi credits. Click Check Live
+            Selecting any nearby property or tier above uses 0 live searches. Click Check Live
             Rate (1 search) only when you want live date-specific Google Hotels pricing.
           </p>
         )}
@@ -1214,10 +1215,8 @@ export function Tab3HiltonEngine({
           <div className="paper-panel tabular-nums" style={{ padding: '0.85rem 1rem' }}>
             <div
               style={{
-                fontSize: '0.78rem',
+                fontSize: '0.875rem',
                 fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
                 color: 'var(--ink-secondary)',
                 marginBottom: '0.45rem',
               }}
@@ -1644,7 +1643,7 @@ export function Tab3HiltonEngine({
                       id="select-ytd-spend-year"
                       aria-label="YTD spend year"
                       className="select-control"
-                      style={{ width: 'auto', padding: '0.15rem 0.45rem', fontSize: '0.78rem' }}
+                      style={{ width: 'auto', padding: '0.2rem 0.5rem', fontSize: '0.875rem' }}
                       value={tiersAndMilestones.ytdSpendYear}
                       onChange={(e) => onUpdateYtd({ ytdSpendYear: Number(e.target.value) })}
                     >

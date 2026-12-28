@@ -706,7 +706,7 @@ function calculateFlightGroundAndAccess(params: {
     });
     lines.push({
       key: 'dest_rental_fuel',
-      label: 'Rental Fuel',
+      label: 'Rental Gas',
       amountUsd: rentalFuelCost,
       pointsEarned: fuelPts,
       surpassMultiplierLabel: useSurpassCard ? '6x U.S. Gas' : undefined,
@@ -935,10 +935,10 @@ function buildDriveColumn(
 
   const routeSourceLabel =
     trip.routeMeasureSource === 'live_route'
-      ? 'LIVE · OSRM'
+      ? 'Estimated highway route'
       : trip.routeMeasureSource === 'manual'
-        ? 'MANUAL ROUTE'
-        : 'ESTIMATED ROUTE';
+        ? 'Manual route'
+        : 'Estimated route';
 
   return {
     mode: 'drive',
@@ -1052,8 +1052,8 @@ function buildFlyBudgetColumn(
       surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
       note:
         flyBudget.fareSource === 'live_serpapi'
-          ? 'LIVE · GOOGLE FLIGHTS'
-          : 'MANUAL · ENTER LIVE FARE',
+          ? 'Live · Google Flights'
+          : 'Manual fare',
     },
     {
       key: 'personal_item',
@@ -1112,7 +1112,7 @@ function buildFlyBudgetColumn(
   });
 
   const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
-  const stopsPart = flyBudget.stopsLabel || 'ULCC / Basic';
+  const stopsPart = flyBudget.stopsLabel || 'Budget airline';
   const activeMaxStops = normalizeMaxStops(trip.maxStops);
   const capCheck = evaluateFlightSlotCap(flyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
   const isUnpricedFlight =
@@ -1150,10 +1150,10 @@ function buildFlyBudgetColumn(
       capCheck.reason ??
       (isUnpricedFlight ? 'Enter airfare or refresh' : `${carrierDisplay} · ${stopsPart}`),
     fareProvenanceLabel: capCheck.violated
-      ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
+      ? `${formatMaxStopsLabel(activeMaxStops)} cap`
       : flyBudget.fareSource === 'live_serpapi' && !isUnpricedFlight
-        ? 'LIVE · GOOGLE FLIGHTS'
-        : 'MANUAL · ENTER LIVE FARE',
+        ? 'Live · Google Flights'
+        : 'Manual fare',
     isUnpricedFlight,
     itineraryScheduleLine,
     noMatchingFlightsLabel: capCheck.reason,
@@ -1253,8 +1253,8 @@ function buildFlyStandardColumn(
       surpassMultiplierLabel: payAirfareOnSurpass ? '3x' : undefined,
       note:
         flyStandard.fareSource === 'live_serpapi'
-          ? 'LIVE · GOOGLE FLIGHTS'
-          : 'MANUAL · ENTER LIVE FARE',
+          ? 'Live · Google Flights'
+          : 'Manual fare',
     },
     {
       key: 'included_carryon_seat',
@@ -1342,10 +1342,10 @@ function buildFlyStandardColumn(
       capCheck.reason ??
       (isUnpricedFlight ? 'Enter airfare or refresh' : `${carrierDisplay} · ${stopsPart}`),
     fareProvenanceLabel: capCheck.violated
-      ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
+      ? `${formatMaxStopsLabel(activeMaxStops)} cap`
       : flyStandard.fareSource === 'live_serpapi' && !isUnpricedFlight
-        ? 'LIVE · GOOGLE FLIGHTS'
-        : 'MANUAL · ENTER LIVE FARE',
+        ? 'Live · Google Flights'
+        : 'Manual fare',
     isUnpricedFlight,
     itineraryScheduleLine,
     noMatchingFlightsLabel: capCheck.reason,

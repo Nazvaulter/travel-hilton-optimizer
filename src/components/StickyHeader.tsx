@@ -65,7 +65,7 @@ export function StickyHeader({
             <button
               id="btn-refresh-live-data"
               type="button"
-              className="btn-link"
+              className="btn-link no-print"
               disabled={isRefreshingLive}
               onClick={onRefreshLive}
             >
@@ -76,7 +76,7 @@ export function StickyHeader({
 
         {/* Always-Visible Clean 2-Column Comparison Strip: DRIVE | FLY */}
         <div
-          className="masthead-modes-strip masthead-modes-strip-2 tabular-nums"
+          className="masthead-modes-strip masthead-modes-strip-2 tabular-nums no-print"
           role="region"
           aria-label="Live Drive vs Fly Summary"
         >
@@ -93,7 +93,7 @@ export function StickyHeader({
             <div className="masthead-mode-head">
               <span className="masthead-mode-name">DRIVE</span>
               <span className="masthead-mode-tags">
-                {chosenMode === 'drive' ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+                {chosenMode === 'drive' ? <span className="masthead-chosen-tag">Chosen</span> : null}
               </span>
             </div>
             <div className="masthead-mode-costs">
@@ -136,7 +136,7 @@ export function StickyHeader({
                 FLY <span className="masthead-tier-sublabel">· {tierLabel}</span>
               </span>
               <span className="masthead-mode-tags">
-                {chosenMode === 'fly' ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+                {chosenMode === 'fly' ? <span className="masthead-chosen-tag">Chosen</span> : null}
               </span>
             </div>
             {flyCol.noMatchingFlightsLabel ? (

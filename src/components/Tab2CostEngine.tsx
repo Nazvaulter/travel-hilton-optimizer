@@ -112,6 +112,21 @@ function formatShortTimestamp(iso?: string | null): string | null {
   });
 }
 
+function formatZeroReceiptLineLabel(line: { key: string; label: string; note?: string }): string {
+  if (line.key === 'wear_and_tear') return 'Wear & tear (off)';
+  if (line.key === 'personal_item') return 'Personal item';
+  if (line.key === 'included_carryon_seat') return 'Carry-on & standard seat';
+  if (line.key === 'checked_bag') return 'Checked bags (not added)';
+  if (line.key === 'carry_on') return 'Carry-on bag';
+  if (line.key === 'seat_fees') return 'Seat selection';
+  if (line.key === 'dest_parking') return 'Destination parking';
+  if (line.key === 'dest_hotel_parking') return 'Hotel parking';
+  if (line.key === 'home_access') return 'Airport drop-off';
+  if (line.key === 'dest_family_pickup') return 'Family pickup';
+  if (line.key === 'tolls') return 'Tolls';
+  return line.label;
+}
+
 export function Tab2CostEngine({
   state,
   results,
@@ -136,6 +151,8 @@ export function Tab2CostEngine({
 }: Tab2CostEngineProps) {
   const [showBudgetTime, setShowBudgetTime] = useState(false);
   const [showStandardTime, setShowStandardTime] = useState(false);
+  const [showDriveExtras, setShowDriveExtras] = useState(false);
+  const [showFlyExtras, setShowFlyExtras] = useState(false);
 
   const {
     trip,
@@ -283,7 +300,7 @@ export function Tab2CostEngine({
     <>
       <div className="ledger-group-label">Airport Access &amp; Destination Ground</div>
 
-      <div className="ledger-row">
+      <div className="ledger-row ledger-row--segmented">
         <span className="ledger-row-label">Home Access ({originIata || 'Airport'})</span>
         <div className="segmented" role="group" aria-label="Home airport access">
           <button
@@ -338,7 +355,7 @@ export function Tab2CostEngine({
               id="input-fly-park-days"
               value={flyGround.airportParkingDays}
               decimals={0}
-              suffix="d"
+              suffix="days"
               onChange={(val) => onUpdateFlyGround({ airportParkingDays: val })}
             />
           </div>
@@ -369,7 +386,7 @@ export function Tab2CostEngine({
         </div>
       )}
 
-      <div className="ledger-row">
+      <div className="ledger-row ledger-row--segmented">
         <span className="ledger-row-label">Destination ({destIata || 'Ground'})</span>
         <div className="segmented" role="group" aria-label="Destination ground transport">
           <button
@@ -481,7 +498,7 @@ export function Tab2CostEngine({
             </div>
             <div className="field">
               <label className="field-label" htmlFor="input-fly-rental-fuel">
-                Fuel (6x)
+                Rental Gas
               </label>
               <NumericInput
                 id="input-fly-rental-fuel"
@@ -489,18 +506,22 @@ export function Tab2CostEngine({
                 prefix="$"
                 onChange={(val) => onUpdateFlyGround({ rentalFuelUsd: val })}
               />
+              <span className="field-hint">Earns 6x on Surpass</span>
             </div>
-            <div className="field">
-              <label className="field-label" htmlFor="input-fly-dest-parking">
-                Hotel Parking / Nt
-              </label>
-              <NumericInput
-                id="input-fly-dest-parking"
-                value={flyGround.destHotelDailyParking}
-                prefix="$"
-                onChange={(val) => onUpdateFlyGround({ destHotelDailyParking: val })}
-              />
-            </div>
+            {flyGround.destHotelDailyParking > 0 ? (
+              <div className="field">
+                <label className="field-label" htmlFor="input-fly-dest-parking">
+                  Hotel Parking / Nt
+                </label>
+                <NumericInput
+                  id="input-fly-dest-parking"
+                  value={flyGround.destHotelDailyParking}
+                  prefix="$"
+                  suffix="/nt"
+                  onChange={(val) => onUpdateFlyGround({ destHotelDailyParking: val })}
+                />
+              </div>
+            ) : null}
           </div>
         </>
       )}
@@ -511,6 +532,15 @@ export function Tab2CostEngine({
     const activeStay = results.hotel.activeStay;
     const isFly = col.mode !== 'drive';
     const receiptTitle = isFly ? `Fly (${activeTierLabel})` : 'Drive';
+    const activeLines = col.lines.filter(
+      (line) =>
+        line.amountUsd > 0 ||
+        line.key === 'base_airfare' ||
+        line.key === 'fuel' ||
+        line.key === 'irs_mileage' ||
+        Boolean(line.note && /waived|free via|card/i.test(line.note)),
+    );
+    const zeroLines = col.lines.filter((line) => !activeLines.includes(line));
 
     return (
       <div className="detail-ledger-panel paper-panel tabular-nums" id="step2-receipt-panel">
@@ -526,7 +556,7 @@ export function Tab2CostEngine({
           1. Transport ({receiptTitle})
         </div>
 
-        {col.lines.map((line) => (
+        {activeLines.map((line) => (
           <div key={line.key} className="ledger-row">
             <div className="ledger-row-label">
               <span>{line.label}</span>
@@ -543,6 +573,13 @@ export function Tab2CostEngine({
             <span className="ledger-row-val">{formatUsd(line.amountUsd, 2)}</span>
           </div>
         ))}
+
+        {zeroLines.length > 0 ? (
+          <div className="receipt-zero-note" id="step2-receipt-zero-note">
+            $0 / included:{' '}
+            {zeroLines.map((line) => formatZeroReceiptLineLabel(line)).join(' · ')}
+          </div>
+        ) : null}
 
         <div className="ledger-row receipt-subtotal-row">
           <span className="ledger-row-label">
@@ -707,7 +744,7 @@ export function Tab2CostEngine({
             </span>
             <span className="val">{formatUsd(col.postCreditCashOutOfPocketUsd, 2)}</span>
           </div>
-          <div className="field-hint" style={{ marginTop: '-0.25rem', fontSize: '0.78rem' }}>
+          <div className="field-hint" style={{ marginTop: '-0.25rem' }}>
             Transport ({formatUsd(col.transportSubtotalUsd, 2)}) + Hotel Cash after Surpass credit (
             {formatUsd(col.hotelCashAfterCreditUsd + col.amortizedCardFeeUsd, 2)})
           </div>
@@ -763,8 +800,8 @@ export function Tab2CostEngine({
         flightsData.priceInsights?.typicalPriceRangeTotalUsd,
       );
       const provenanceHeading = flightsDatesMismatch
-        ? `STALE · PRIOR DATES (${flightsData.outboundDate} to ${flightsData.returnDate})`
-        : `${flightsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (${airportPairLabel})${
+        ? `Prior dates (${flightsData.outboundDate} to ${flightsData.returnDate})`
+        : `${flightsData.cached ? 'Cached' : 'Live'} · Google Flights (${airportPairLabel})${
             flightsFetchedLabel ? ` · ${flightsFetchedLabel}` : ''
           }`;
       return (
@@ -772,7 +809,7 @@ export function Tab2CostEngine({
           {flightsDatesMismatch ? (
             <div className="editorial-note champagne" style={{ marginBottom: '0.55rem' }}>
               <strong>
-                STALE · PRIOR DATES ({flightsData.outboundDate} to {flightsData.returnDate})
+                Prior dates ({flightsData.outboundDate} to {flightsData.returnDate})
               </strong>
               <div className="field-hint" style={{ marginTop: '0.2rem' }}>
                 Your active trip dates are {trip.startDate} to {trip.endDate}. Click Refresh Live
@@ -946,7 +983,7 @@ export function Tab2CostEngine({
             flexWrap: 'wrap',
           }}
         >
-          <span className="provenance-tag">MANUAL · ENTER LIVE FARE</span>
+          <span className="provenance-tag">Manual fare</span>
           <a
             id={`link-google-flights-${bucket}`}
             className="external-rate-link"
@@ -968,7 +1005,7 @@ export function Tab2CostEngine({
   };
 
   return (
-    <div className="editorial-stack">
+    <div className="container-medium editorial-stack">
       <div className="section-head">
         <div>
           <span className="section-eyebrow">Step 2 of 4 · Side-by-Side Comparison</span>
@@ -1017,7 +1054,7 @@ export function Tab2CostEngine({
                 className={`seg-btn ${maxStops === 1 ? 'active' : ''}`}
                 onClick={() => onUpdateTrip({ maxStops: 1 })}
               >
-                &lt;=1 stop
+                1 stop max
               </button>
               <button
                 id="btn-compare-max-stops-2"
@@ -1025,7 +1062,7 @@ export function Tab2CostEngine({
                 className={`seg-btn ${maxStops === 2 ? 'active' : ''}`}
                 onClick={() => onUpdateTrip({ maxStops: 2 })}
               >
-                &lt;=2 stops
+                2 stops max
               </button>
             </div>
           </div>
@@ -1066,7 +1103,7 @@ export function Tab2CostEngine({
             style={{ marginBottom: '0.65rem' }}
           >
             <strong>
-              STALE · PRIOR DATES ({flightsData!.outboundDate} to {flightsData!.returnDate})
+              Prior dates ({flightsData!.outboundDate} to {flightsData!.returnDate})
             </strong>{' '}
             — Showing prior-date flight quotes while your trip is set to {trip.startDate} to{' '}
             {trip.endDate}. Refresh live data or open{' '}
@@ -1094,10 +1131,10 @@ export function Tab2CostEngine({
                 className="price-insights-strip tabular-nums"
                 aria-label="Google Flights price insights"
               >
-                <span className="provenance-tag">GOOGLE FLIGHTS INSIGHTS ({airportPairLabel})</span>
+                <span className="provenance-tag">Google Flights insights ({airportPairLabel})</span>
                 <div className="price-insights-values">
                   {badge ? (
-                    <strong className={badge.className} style={{ fontSize: '0.8125rem' }}>
+                    <strong className={badge.className} style={{ fontSize: '0.875rem' }}>
                       {badge.label}
                     </strong>
                   ) : null}
@@ -1107,7 +1144,6 @@ export function Tab2CostEngine({
                   <a
                     id="link-compare-track-flights"
                     className="external-rate-link"
-                    style={{ fontSize: '0.78rem' }}
                     href={googleFlightsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1138,7 +1174,7 @@ export function Tab2CostEngine({
                     ) : null}
                     <span className="matrix-head-pills">
                       {isExplicitChosen ? (
-                        <span className="matrix-chosen-pill">CHOSEN</span>
+                        <span className="matrix-chosen-pill">Chosen</span>
                       ) : null}
                     </span>
                   </th>
@@ -1162,8 +1198,8 @@ export function Tab2CostEngine({
                     <div className="matrix-sub-tag">
                       {topMode === 'fly' &&
                       flightsDatesMismatch &&
-                      col.fareProvenanceLabel === 'LIVE · GOOGLE FLIGHTS'
-                        ? `STALE · PRIOR DATES (${flightsData!.outboundDate})`
+                      col.fareProvenanceLabel === 'Live · Google Flights'
+                        ? `Prior dates (${flightsData!.outboundDate})`
                         : col.fareProvenanceLabel}
                     </div>
                     {topMode === 'fly' && col.itineraryScheduleLine ? (
@@ -1319,7 +1355,7 @@ export function Tab2CostEngine({
                       <button
                         type="button"
                         className="btn-link"
-                        style={{ fontSize: '0.75rem' }}
+                        style={{ fontSize: '0.875rem' }}
                         onClick={() => onSelectModeTab(entry.topMode)}
                       >
                         {activeModeTab === entry.topMode ? 'Editing' : 'Edit'}
@@ -1370,7 +1406,7 @@ export function Tab2CostEngine({
                     {rowLabel}
                     <div
                       style={{
-                        fontSize: '0.78rem',
+                        fontSize: '0.875rem',
                         fontWeight: 400,
                         color: 'var(--ink-secondary)',
                       }}
@@ -1395,7 +1431,7 @@ export function Tab2CostEngine({
                   {rowLabel}
                   <div
                     style={{
-                      fontSize: '0.78rem',
+                      fontSize: '0.875rem',
                       fontWeight: 400,
                       color: 'var(--ink-secondary)',
                     }}
@@ -1435,7 +1471,7 @@ export function Tab2CostEngine({
                   ) : null}
                   {col.groundAndParkingUsd > 0 ? (
                     <div
-                      className="nyt-bar-seg"
+                      className="nyt-bar-seg ground"
                       style={{
                         width: pct(col.groundAndParkingUsd),
                         backgroundColor: 'var(--series-ground)',
@@ -1642,19 +1678,50 @@ export function Tab2CostEngine({
                   </>
                 ) : null}
 
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="input-drive-parking">
-                    <span>Destination Parking ({trip.nights}n)</span>
-                  </label>
-                  <NumericInput
-                    id="input-drive-parking"
-                    className="inline-num"
-                    value={drive.dailyDestinationParkingUsd}
-                    prefix="$"
-                    suffix="/nt"
-                    onChange={(val) => onUpdateDrive({ dailyDestinationParkingUsd: val })}
-                  />
-                </div>
+                {drive.dailyDestinationParkingUsd > 0 ? (
+                  <div className="ledger-row">
+                    <label className="ledger-row-label" htmlFor="input-drive-parking">
+                      <span>Destination Parking ({trip.nights}n)</span>
+                    </label>
+                    <NumericInput
+                      id="input-drive-parking"
+                      className="inline-num"
+                      value={drive.dailyDestinationParkingUsd}
+                      prefix="$"
+                      suffix="/nt"
+                      onChange={(val) => onUpdateDrive({ dailyDestinationParkingUsd: val })}
+                    />
+                  </div>
+                ) : (
+                  <div className="optional-extras-wrap">
+                    <button
+                      id="btn-toggle-drive-extras"
+                      type="button"
+                      className="disclosure-btn"
+                      aria-expanded={showDriveExtras}
+                      onClick={() => setShowDriveExtras((prev) => !prev)}
+                    >
+                      {showDriveExtras
+                        ? '- Hide optional extras'
+                        : '+ Optional extras (destination parking)'}
+                    </button>
+                    {showDriveExtras ? (
+                      <div className="ledger-row">
+                        <label className="ledger-row-label" htmlFor="input-drive-parking">
+                          <span>Destination Parking ({trip.nights}n)</span>
+                        </label>
+                        <NumericInput
+                          id="input-drive-parking"
+                          className="inline-num"
+                          value={drive.dailyDestinationParkingUsd}
+                          prefix="$"
+                          suffix="/nt"
+                          onChange={(val) => onUpdateDrive({ dailyDestinationParkingUsd: val })}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                )}
 
                 <div className="ledger-row">
                   <label className="ledger-row-label" htmlFor="input-drive-speed">
@@ -1662,7 +1729,7 @@ export function Tab2CostEngine({
                     <button
                       type="button"
                       className="btn-link"
-                      style={{ textAlign: 'left', fontSize: '0.78rem' }}
+                      style={{ textAlign: 'left', fontSize: '0.875rem' }}
                       onClick={() =>
                         onUpdateDrive({ autoCalcHoursFromSpeed: !drive.autoCalcHoursFromSpeed })
                       }
@@ -1951,33 +2018,114 @@ export function Tab2CostEngine({
                       </div>
                     ) : null}
 
-                    <div className="ledger-row">
-                      <label className="ledger-row-label" htmlFor="input-budget-seat">
-                        <span>Seat Selection (RT / Person)</span>
-                      </label>
-                      <NumericInput
-                        id="input-budget-seat"
-                        className="inline-num"
-                        value={
-                          flyBudget.includeSeatSelection
-                            ? flyBudget.useCarrierDefaultBags
-                              ? AIRLINE_FEE_PROFILES[flyBudget.carrierId]
-                                  .basicSeatSelectionFeeRoundTripUsd
-                              : flyBudget.roundTripSeatFeePerPerson
-                            : 0
-                        }
-                        prefix="$"
-                        onChange={(val) =>
-                          onUpdateFlyBudget({
-                            includeSeatSelection: val > 0,
-                            useCarrierDefaultBags: false,
-                            roundTripSeatFeePerPerson: val,
-                          })
-                        }
-                      />
-                    </div>
+                    {(() => {
+                      const budgetSeatFee = flyBudget.includeSeatSelection
+                        ? flyBudget.useCarrierDefaultBags
+                          ? AIRLINE_FEE_PROFILES[flyBudget.carrierId]
+                              .basicSeatSelectionFeeRoundTripUsd
+                          : flyBudget.roundTripSeatFeePerPerson
+                        : 0;
+                      const showSeatInline = budgetSeatFee > 0;
+                      const showParkingInExtras =
+                        flyGround.destGroundMode === 'rental' &&
+                        flyGround.destHotelDailyParking === 0;
+                      const showSeatInExtras = !showSeatInline;
+                      const hasCollapsedExtras = showSeatInExtras || showParkingInExtras;
+                      const extrasParts = [
+                        ...(showParkingInExtras ? ['parking'] : []),
+                        ...(showSeatInExtras ? ['seat selection'] : []),
+                      ];
 
-                    {renderSharedGroundControls()}
+                      return (
+                        <>
+                          {showSeatInline ? (
+                            <div className="ledger-row">
+                              <label className="ledger-row-label" htmlFor="input-budget-seat">
+                                <span>Seat Selection (RT / Person)</span>
+                              </label>
+                              <NumericInput
+                                id="input-budget-seat"
+                                className="inline-num"
+                                value={budgetSeatFee}
+                                prefix="$"
+                                onChange={(val) =>
+                                  onUpdateFlyBudget({
+                                    includeSeatSelection: val > 0,
+                                    useCarrierDefaultBags: false,
+                                    roundTripSeatFeePerPerson: val,
+                                  })
+                                }
+                              />
+                            </div>
+                          ) : null}
+
+                          {renderSharedGroundControls()}
+
+                          {hasCollapsedExtras ? (
+                            <div className="optional-extras-wrap">
+                              <button
+                                id="btn-toggle-fly-extras"
+                                type="button"
+                                className="disclosure-btn"
+                                aria-expanded={showFlyExtras}
+                                onClick={() => setShowFlyExtras((prev) => !prev)}
+                              >
+                                {showFlyExtras
+                                  ? '- Hide optional extras'
+                                  : `+ Optional extras (${extrasParts.join(', ')})`}
+                              </button>
+                              {showFlyExtras ? (
+                                <>
+                                  {showSeatInExtras ? (
+                                    <div className="ledger-row">
+                                      <label
+                                        className="ledger-row-label"
+                                        htmlFor="input-budget-seat"
+                                      >
+                                        <span>Seat Selection (RT / Person)</span>
+                                      </label>
+                                      <NumericInput
+                                        id="input-budget-seat"
+                                        className="inline-num"
+                                        value={budgetSeatFee}
+                                        prefix="$"
+                                        onChange={(val) =>
+                                          onUpdateFlyBudget({
+                                            includeSeatSelection: val > 0,
+                                            useCarrierDefaultBags: false,
+                                            roundTripSeatFeePerPerson: val,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+                                  {showParkingInExtras ? (
+                                    <div className="ledger-row">
+                                      <label
+                                        className="ledger-row-label"
+                                        htmlFor="input-fly-dest-parking"
+                                      >
+                                        <span>Hotel Parking / Nt</span>
+                                      </label>
+                                      <NumericInput
+                                        id="input-fly-dest-parking"
+                                        className="inline-num"
+                                        value={flyGround.destHotelDailyParking}
+                                        prefix="$"
+                                        suffix="/nt"
+                                        onChange={(val) =>
+                                          onUpdateFlyGround({ destHotelDailyParking: val })
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      );
+                    })()}
 
                     <div style={{ paddingTop: '0.65rem' }}>
                       <button
@@ -2162,22 +2310,105 @@ export function Tab2CostEngine({
                       </div>
                     ) : null}
 
-                    <div className="ledger-row">
-                      <label className="ledger-row-label" htmlFor="input-standard-seat-upgrade">
-                        <span>Seat Upgrade (RT / Person)</span>
-                      </label>
-                      <NumericInput
-                        id="input-standard-seat-upgrade"
-                        className="inline-num"
-                        value={flyStandard.preferredSeatUpgradePerPerson}
-                        prefix="$"
-                        onChange={(val) =>
-                          onUpdateFlyStandard({ preferredSeatUpgradePerPerson: val })
-                        }
-                      />
-                    </div>
+                    {(() => {
+                      const showSeatInline = flyStandard.preferredSeatUpgradePerPerson > 0;
+                      const showParkingInExtras =
+                        flyGround.destGroundMode === 'rental' &&
+                        flyGround.destHotelDailyParking === 0;
+                      const showSeatInExtras = !showSeatInline;
+                      const hasCollapsedExtras = showSeatInExtras || showParkingInExtras;
+                      const extrasParts = [
+                        ...(showParkingInExtras ? ['parking'] : []),
+                        ...(showSeatInExtras ? ['seat upgrade'] : []),
+                      ];
 
-                    {renderSharedGroundControls()}
+                      return (
+                        <>
+                          {showSeatInline ? (
+                            <div className="ledger-row">
+                              <label
+                                className="ledger-row-label"
+                                htmlFor="input-standard-seat-upgrade"
+                              >
+                                <span>Seat Upgrade (RT / Person)</span>
+                              </label>
+                              <NumericInput
+                                id="input-standard-seat-upgrade"
+                                className="inline-num"
+                                value={flyStandard.preferredSeatUpgradePerPerson}
+                                prefix="$"
+                                onChange={(val) =>
+                                  onUpdateFlyStandard({ preferredSeatUpgradePerPerson: val })
+                                }
+                              />
+                            </div>
+                          ) : null}
+
+                          {renderSharedGroundControls()}
+
+                          {hasCollapsedExtras ? (
+                            <div className="optional-extras-wrap">
+                              <button
+                                id="btn-toggle-fly-extras"
+                                type="button"
+                                className="disclosure-btn"
+                                aria-expanded={showFlyExtras}
+                                onClick={() => setShowFlyExtras((prev) => !prev)}
+                              >
+                                {showFlyExtras
+                                  ? '- Hide optional extras'
+                                  : `+ Optional extras (${extrasParts.join(', ')})`}
+                              </button>
+                              {showFlyExtras ? (
+                                <>
+                                  {showSeatInExtras ? (
+                                    <div className="ledger-row">
+                                      <label
+                                        className="ledger-row-label"
+                                        htmlFor="input-standard-seat-upgrade"
+                                      >
+                                        <span>Seat Upgrade (RT / Person)</span>
+                                      </label>
+                                      <NumericInput
+                                        id="input-standard-seat-upgrade"
+                                        className="inline-num"
+                                        value={flyStandard.preferredSeatUpgradePerPerson}
+                                        prefix="$"
+                                        onChange={(val) =>
+                                          onUpdateFlyStandard({
+                                            preferredSeatUpgradePerPerson: val,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+                                  {showParkingInExtras ? (
+                                    <div className="ledger-row">
+                                      <label
+                                        className="ledger-row-label"
+                                        htmlFor="input-fly-dest-parking"
+                                      >
+                                        <span>Hotel Parking / Nt</span>
+                                      </label>
+                                      <NumericInput
+                                        id="input-fly-dest-parking"
+                                        className="inline-num"
+                                        value={flyGround.destHotelDailyParking}
+                                        prefix="$"
+                                        suffix="/nt"
+                                        onChange={(val) =>
+                                          onUpdateFlyGround({ destHotelDailyParking: val })
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      );
+                    })()}
 
                     <div style={{ paddingTop: '0.65rem' }}>
                       <button

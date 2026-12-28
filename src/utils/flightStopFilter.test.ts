@@ -112,12 +112,12 @@ describe('flightStopFilter & client cache keys', () => {
     const noMatch1 = selectBudgetAndStandardSlots([threeStop], 1, 900);
     expect(noMatch1.budgetItineraries).toEqual([]);
     expect(noMatch1.standardItineraries).toEqual([]);
-    expect(noMatch1.noMatchMessage).toBe('No flights match <=1 stop');
+    expect(noMatch1.noMatchMessage).toBe('No flights match 1 stop max');
 
     const noMatch0 = selectBudgetAndStandardSlots([oneStop], 0, 900);
     expect(noMatch0.eligibleItineraries).toEqual([]);
     expect(noMatch0.noMatchMessage).toBe('No flights match Nonstop');
-    expect(formatNoMatchingFlightsLabel(2)).toBe('No flights match <=2 stops');
+    expect(formatNoMatchingFlightsLabel(2)).toBe('No flights match 2 stops max');
   });
 
   it('prefers a distinct nonstop for Fly Standard when no ULCC meets stop cap, and labels duplicate slots plainly', () => {
@@ -142,19 +142,19 @@ describe('flightStopFilter & client cache keys', () => {
       isUlcc: false,
     });
 
-    // Case 1: No ULCC + distinct nonstop exists -> Budget gets cheapest legacy, Standard gets distinct nonstop
+    // Case 1: No budget airline + distinct nonstop exists -> Budget gets cheapest legacy, Standard gets distinct nonstop
     const splitSlots = selectBudgetAndStandardSlots([aaOneStop, deltaNonstop], 1);
     expect(splitSlots.isDuplicateFlight).toBe(false);
     expect(splitSlots.selectedBudget?.id).toBe('aa-1stop');
     expect(splitSlots.selectedStandard?.id).toBe('dl-nonstop');
-    expect(splitSlots.budgetSlotNotice).toBe('No ULCC at <=1 stop — showing next lowest');
+    expect(splitSlots.budgetSlotNotice).toBe('No budget airline at 1 stop max — showing next lowest');
 
-    // Case 2: No ULCC + no distinct nonstop exists -> duplicate labeled plainly on Fly Budget
+    // Case 2: No budget airline + no distinct nonstop exists -> duplicate labeled plainly on Fly Budget
     const dupSlots = selectBudgetAndStandardSlots([aaOneStop], 1);
     expect(dupSlots.isDuplicateFlight).toBe(true);
     expect(dupSlots.selectedBudget?.id).toBe('aa-1stop');
     expect(dupSlots.selectedStandard?.id).toBe('aa-1stop');
-    expect(dupSlots.budgetSlotNotice).toBe('Same flight · no ULCC <=1 stop');
+    expect(dupSlots.budgetSlotNotice).toBe('Same flight · no budget airline (1 stop max)');
 
     // Case 3: ULCC meets stop cap -> clean split with no fallback notice
     const allegiant = makeItinerary({
@@ -309,18 +309,18 @@ describe('flightStopFilter & client cache keys', () => {
     for (const activeCap of [0, 1] as const) {
       const stateUnderCap = structuredClone(stalePersisted);
       stateUnderCap.trip.maxStops = activeCap;
-      const expectedMsg = activeCap === 0 ? 'No flights match Nonstop' : 'No flights match <=1 stop';
+      const expectedMsg = activeCap === 0 ? 'No flights match Nonstop' : 'No flights match 1 stop max';
 
       const res = calculateOptimizerResults(stateUnderCap);
       expect(res.columns.fly_budget.noMatchingFlightsLabel).toBe(expectedMsg);
       expect(res.columns.fly_budget.carrierSummaryLabel).toBe(expectedMsg);
       expect(res.columns.fly_budget.carrierSummaryLabel).not.toContain('3 stops');
-      expect(res.columns.fly_budget.fareProvenanceLabel).not.toContain('LIVE · GOOGLE FLIGHTS');
+      expect(res.columns.fly_budget.fareProvenanceLabel).not.toContain('Live · Google Flights');
 
       expect(res.columns.fly_standard.noMatchingFlightsLabel).toBe(expectedMsg);
       expect(res.columns.fly_standard.carrierSummaryLabel).toBe(expectedMsg);
       expect(res.columns.fly_standard.carrierSummaryLabel).not.toContain('3 stops');
-      expect(res.columns.fly_standard.fareProvenanceLabel).not.toContain('LIVE · GOOGLE FLIGHTS');
+      expect(res.columns.fly_standard.fareProvenanceLabel).not.toContain('Live · Google Flights');
 
       // Drive math must be completely untouched
       expect(res.columns.drive.grossCashOutOfPocketUsd).toBeCloseTo(
@@ -381,7 +381,9 @@ describe('flightStopFilter & client cache keys', () => {
 
     const res1 = calculateOptimizerResults(state);
     expect(res1.columns.fly_budget.noMatchingFlightsLabel).toBeNull();
-    expect(res1.columns.fly_budget.budgetSlotNotice).toBe('Same flight · no ULCC <=1 stop');
+    expect(res1.columns.fly_budget.budgetSlotNotice).toBe(
+      'Same flight · no budget airline (1 stop max)',
+    );
 
     // Switching down to Nonstop immediately rejects both 1-stop live slots at render/calc time
     state.trip.maxStops = 0;
@@ -505,6 +507,7 @@ describe('flightStopFilter & client cache keys', () => {
     );
     expect(fallback.selectedStandard?.id).toBe('abe-sav-1stop-short');
     expect(fallback.selectedBudget?.id).toBe('abe-sav-1stop-short');
+    expect(fallback.budgetSlotNotice).toBe('Same flight · no budget airline (1 stop max)');
 
     // Intentional 1-stop fallback slot is permitted under maxStops=0, while unflagged 1-stop is still rejected
     const fallbackState = createDefaultOptimizerState();
