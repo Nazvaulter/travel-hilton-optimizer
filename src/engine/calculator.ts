@@ -142,17 +142,23 @@ export function resolvePointsVerdictThresholds(
   presetId: PointsValuationPresetId | undefined,
   pointValuationUsd: number,
 ): { payCashBelowUsd: number; usePointsAtOrAboveUsd: number } {
-  const normalizedPreset = normalizePointsValuationPreset(presetId);
-  const preset = HILTON_POINT_VALUATION_PRESETS[normalizedPreset];
   const matchedPreset = matchPointsValuationPresetByUsd(pointValuationUsd);
-  if (matchedPreset === null && pointValuationUsd > 0) {
+  if (matchedPreset !== null) {
+    const preset = HILTON_POINT_VALUATION_PRESETS[matchedPreset];
+    return {
+      payCashBelowUsd: preset.payCashBelowUsd,
+      usePointsAtOrAboveUsd: preset.usePointsAtOrAboveUsd,
+    };
+  }
+  if (pointValuationUsd > 0) {
     const payCashBelowUsd = Math.max(0.0005, Number((pointValuationUsd - 0.0005).toFixed(5)));
     const usePointsAtOrAboveUsd = Number((pointValuationUsd + 0.001).toFixed(5));
     return { payCashBelowUsd, usePointsAtOrAboveUsd };
   }
+  const fallbackPreset = HILTON_POINT_VALUATION_PRESETS[normalizePointsValuationPreset(presetId)];
   return {
-    payCashBelowUsd: preset.payCashBelowUsd,
-    usePointsAtOrAboveUsd: preset.usePointsAtOrAboveUsd,
+    payCashBelowUsd: fallbackPreset.payCashBelowUsd,
+    usePointsAtOrAboveUsd: fallbackPreset.usePointsAtOrAboveUsd,
   };
 }
 

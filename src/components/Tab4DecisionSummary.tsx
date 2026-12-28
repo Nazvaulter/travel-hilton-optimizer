@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { HILTON_POINTS_PERK_COPY } from '../constants/hilton2026';
 import { buildCsvExport, buildTextSummary } from '../state/useOptimizerState';
 import type {
   FlightsApiResponse,
@@ -282,9 +283,7 @@ export function Tab4DecisionSummary({
             {hotel.breakEvenPointsTotal > 0
               ? ` Cash wins unless points are ≤ ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
               : ''}
-            {hotel.showFifthNightNudge
-              ? ` 4-night tip: adding a 5th consecutive night on 100% points Standard Room costs 0 extra points.`
-              : ''}
+            {hotel.showFifthNightNudge ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}` : ''}
           </li>
           <li>
             <strong>Time Tradeoff (Is Flying Worth It?):</strong>{' '}

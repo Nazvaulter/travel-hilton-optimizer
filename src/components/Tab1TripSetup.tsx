@@ -4,7 +4,7 @@ import {
   HILTON_POINT_VALUATION_PRESET_ORDER,
   HILTON_POINT_VALUATION_PRESETS,
   matchPointsValuationPresetByUsd,
-  normalizePointsValuationPreset,
+  resolvePointsValuationLabel,
 } from '../constants/hilton2026';
 import { findNearestAirports } from '../data/usAirports';
 import { buildAaaGasPricesUrl, buildGoogleFlightsUrl } from '../services/deepLinks';
@@ -1366,11 +1366,7 @@ export function Tab1TripSetup({
                   Hilton Point Valuation
                   <span className="field-hint">
                     {formatCpp(assumptions.pointValuationUsd)} ·{' '}
-                    {matchPointsValuationPresetByUsd(assumptions.pointValuationUsd) === null
-                      ? 'Custom'
-                      : HILTON_POINT_VALUATION_PRESETS[
-                          normalizePointsValuationPreset(assumptions.pointsValuationPreset)
-                        ].shortLabel}
+                    {resolvePointsValuationLabel(assumptions.pointValuationUsd)}
                   </span>
                 </label>
                 <div className="valuation-preset-row">
@@ -1381,11 +1377,8 @@ export function Tab1TripSetup({
                   >
                     {HILTON_POINT_VALUATION_PRESET_ORDER.map((presetId) => {
                       const preset = HILTON_POINT_VALUATION_PRESETS[presetId];
-                      const matched = matchPointsValuationPresetByUsd(assumptions.pointValuationUsd);
                       const isActive =
-                        matched !== null &&
-                        normalizePointsValuationPreset(assumptions.pointsValuationPreset) ===
-                          presetId;
+                        matchPointsValuationPresetByUsd(assumptions.pointValuationUsd) === presetId;
                       return (
                         <button
                           key={presetId}

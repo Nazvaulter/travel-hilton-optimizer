@@ -67,6 +67,24 @@ export function matchPointsValuationPresetByUsd(
   return null;
 }
 
+export function resolvePointsValuationLabel(
+  pointValuationUsd: number,
+): 'Saver' | 'Balanced' | 'Burn' | 'Custom' {
+  const matched = matchPointsValuationPresetByUsd(pointValuationUsd);
+  if (!matched) return 'Custom';
+  return HILTON_POINT_VALUATION_PRESETS[matched].shortLabel as 'Saver' | 'Balanced' | 'Burn';
+}
+
+export const HILTON_POINTS_PERK_COPY = {
+  fifthNightActiveHeading: 'Silver+ 5th Night Free active:',
+  fifthNightFourNightTip:
+    'On a 5th consecutive night booked 100% with points, your lowest-point night is free with Silver+ 5th Night Free.',
+  summaryFourNightTip:
+    '4-night tip: with Silver+ 5th Night Free on a 5-night 100% points Standard Room stay, your lowest-point night is free.',
+  standardRoomAndResortFeeRule:
+    '5th Night Free applies to Standard Room Rewards booked 100% with points; $0 resort fees apply to stays booked entirely with points or Free Night Rewards (not Points & Money).',
+} as const;
+
 export const HILTON_2026_POLICY_FLAGS = {
   effectiveDateLabel: 'January 1, 2026',
   reducedBrandEffectiveDateLabel: 'January 8, 2026',
