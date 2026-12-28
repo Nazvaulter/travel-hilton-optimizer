@@ -13,7 +13,9 @@ export interface TimeTradeoffSummaryRow {
 }
 
 export function findLowestNetColumn(columns: TravelModeResult[]): TravelModeResult {
-  const comparable = columns.filter((col) => !col.noMatchingFlightsLabel);
+  const comparable = columns.filter(
+    (col) => !col.noMatchingFlightsLabel && !col.isUnpricedFlight,
+  );
   const pool = comparable.length > 0 ? comparable : columns;
   return pool.reduce((best, curr) => {
     if (curr.netEffectiveCostUsd < best.netEffectiveCostUsd - 0.005) return curr;

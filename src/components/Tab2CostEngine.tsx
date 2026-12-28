@@ -11,28 +11,39 @@ import {
   buildGoogleMapsRouteUrl,
 } from '../services/deepLinks';
 import {
-  resolveFlightTierSelection,
+  getActiveFlightTierLabel,
+  getActiveFlyColumn,
+  getBudgetVsStandardHint,
+  isFlightColumnPriced,
   type FlightTierSelectionSummary,
 } from '../state/useOptimizerState';
 import type {
   CarrierId,
   DriveInputs,
+  FlightFareTier,
   FlightsApiResponse,
   FlyBudgetInputs,
+  FlyGroundInputs,
   FlyStandardInputs,
   LiveFlightItinerary,
   OptimizerResults,
   OptimizerState,
   SerpQuotaExceededPayload,
   TabId,
-  TravelModeId,
+  TopLevelTravelMode,
+  TravelModeResult,
   TripBasics,
 } from '../types/optimizer';
+import {
+  RETURN_FLIGHT_TIMES_FALLBACK,
+  formatLiveItineraryScheduleLine,
+} from '../utils/flightItinerary';
 import {
   formatNoMatchingFlightsLabel,
   normalizeMaxStops,
 } from '../utils/flightStopFilter';
 import {
+  formatCpp,
   formatHours,
   formatPoints,
   formatUsd,
@@ -57,12 +68,14 @@ interface Tab2CostEngineProps {
   canSearchNonstopOnly: boolean;
   nonstopSearching: boolean;
   onSearchNonstopOnly: () => Promise<void>;
-  activeModeTab: TravelModeId;
-  onSelectModeTab: (mode: TravelModeId) => void;
-  onChooseMode: (mode: TravelModeId) => void;
+  activeModeTab: TopLevelTravelMode;
+  onSelectModeTab: (mode: TopLevelTravelMode) => void;
+  onChooseMode: (mode: TopLevelTravelMode) => void;
+  onSelectFlightFareTier: (tier: FlightFareTier) => void;
   onSwitchToStandard?: () => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
+  onUpdateFlyGround: (patch: Partial<FlyGroundInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
   onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
   onApplyFlightItinerary: (
@@ -102,7 +115,6 @@ function formatShortTimestamp(iso?: string | null): string | null {
 export function Tab2CostEngine({
   state,
   results,
-  flightSelection: providedSelection,
   flightsData,
   nonstopFallbackBanner,
   flightsLoading,
@@ -113,9 +125,10 @@ export function Tab2CostEngine({
   activeModeTab,
   onSelectModeTab,
   onChooseMode,
-  onSwitchToStandard,
+  onSelectFlightFareTier,
   onUpdateTrip,
   onUpdateDrive,
+  onUpdateFlyGround,
   onUpdateFlyBudget,
   onUpdateFlyStandard,
   onApplyFlightItinerary,
@@ -124,49 +137,30 @@ export function Tab2CostEngine({
   const [showBudgetTime, setShowBudgetTime] = useState(false);
   const [showStandardTime, setShowStandardTime] = useState(false);
 
-  const { trip, assumptions, drive, flyBudget, flyStandard, hilton, wallet, chosenMode } = state;
+  const {
+    trip,
+    assumptions,
+    drive,
+    flyGround,
+    flyBudget,
+    flyStandard,
+    hilton,
+    wallet,
+    chosenMode,
+    flightFareTier,
+  } = state;
   const isFamilyStay = trip.lodgingMode === 'family';
-  const effectiveBudgetHomeMode =
-    flyBudget.homeAccessMode === 'parking' && trip.airportParkingMode === 'dropoff'
-      ? 'dropoff'
-      : flyBudget.homeAccessMode;
-  const effectiveStandardHomeMode =
-    flyStandard.homeAccessMode === 'parking' && trip.airportParkingMode === 'dropoff'
-      ? 'dropoff'
-      : flyStandard.homeAccessMode;
-  const effectiveBudgetDestMode =
-    flyBudget.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rental_car'
-      ? 'rental'
-      : flyBudget.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rideshare'
-        ? 'rideshare'
-        : flyBudget.destGroundMode;
-  const effectiveStandardDestMode =
-    flyStandard.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rental_car'
-      ? 'rental'
-      : flyStandard.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rideshare'
-        ? 'rideshare'
-        : flyStandard.destGroundMode;
   const maxStops = normalizeMaxStops(trip.maxStops);
   const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
-  const { columns, columnOrder } = results;
-  const flightSelection = providedSelection ?? resolveFlightTierSelection(results, chosenMode);
-  const bothFlightsValid =
-    !columns.fly_budget.noMatchingFlightsLabel && !columns.fly_standard.noMatchingFlightsLabel;
-  const showLowerNetTag =
-    bothFlightsValid && Math.abs(flightSelection.budgetExtraOverStandardNetUsd) > 0.5;
-  const budgetMoreExpensiveAmountLabel =
-    flightSelection.budgetMoreExpensiveAmountUsd >= 0.5
-      ? formatUsd(flightSelection.budgetMoreExpensiveAmountUsd, 0)
-      : formatUsd(flightSelection.budgetMoreExpensiveAmountUsd, 2);
-  const driveBreakdownLine = formatDriveBreakdownLine(columns.drive);
-  const handleSwitchToStandard = () => {
-    if (onSwitchToStandard) {
-      onSwitchToStandard();
-    } else {
-      if (chosenMode !== 'fly_standard') onChooseMode('fly_standard');
-      onSelectModeTab('fly_standard');
-    }
-  };
+
+  const driveCol = results.columns.drive;
+  const budgetCol = results.columns.fly_budget;
+  const standardCol = results.columns.fly_standard;
+  const activeFlyCol = getActiveFlyColumn(state, results);
+  const activeTierLabel = getActiveFlightTierLabel(flightFareTier);
+  const activeFlyUnavailable = !isFlightColumnPriced(activeFlyCol);
+  const budgetVsStandardHint = getBudgetVsStandardHint(results);
+  const driveBreakdownLine = formatDriveBreakdownLine(driveCol);
 
   const { originIata, destIata } = useMemo(() => {
     let oIata = trip.originAirportIata;
@@ -240,19 +234,29 @@ export function Tab2CostEngine({
   );
   const flightsFetchedLabel = formatShortTimestamp(flightsData?.fetchedAt);
 
+  const twoColEntries: Array<{
+    topMode: TopLevelTravelMode;
+    heading: string;
+    sublabel: string | null;
+    col: TravelModeResult;
+  }> = [
+    { topMode: 'drive', heading: 'DRIVE', sublabel: null, col: driveCol },
+    { topMode: 'fly', heading: 'FLY', sublabel: activeTierLabel, col: activeFlyCol },
+  ];
+
+  const comparableCols = twoColEntries
+    .map((entry) => entry.col)
+    .filter((c) => isFlightColumnPriced(c) || c.mode === 'drive');
+
   const maxGrossBar = Math.max(
     1,
-    ...columnOrder
-      .filter((c) => !c.noMatchingFlightsLabel)
-      .map((c) => c.transportSubtotalUsd + c.hotelCashAfterCreditUsd),
+    ...comparableCols.map((c) => c.transportSubtotalUsd + c.hotelCashAfterCreditUsd),
   );
 
-  const driveCol = columns.drive;
-  const budgetCol = columns.fly_budget;
-  const standardCol = columns.fly_standard;
-  const activeCol = columns[activeModeTab];
+  const lowestNetCol = findLowestNetColumn(comparableCols);
+  const activeCol = activeModeTab === 'drive' ? driveCol : activeFlyCol;
 
-  const summarizeBagAndParking = (col: typeof driveCol): string => {
+  const summarizeBagAndParking = (col: TravelModeResult): string => {
     if (col.mode === 'drive') {
       const parts: string[] = [];
       if (drive.tollsUsd > 0) parts.push(`${formatUsd(drive.tollsUsd)} tolls`);
@@ -275,84 +279,466 @@ export function Tab2CostEngine({
     return `Base ${formatUsd(col.baseTransportUsd)} + Bags ${formatUsd(bagsUsd)} + Seats ${formatUsd(seatsUsd)}`;
   };
 
-  const renderLedgerReconciliation = (col: typeof driveCol) => (
-    <div className="detail-ledger-panel paper-panel tabular-nums">
-      <div className="ledger-group-label" style={{ paddingTop: 0 }}>
-        Itemized Cost &amp; Points Ledger ({col.label})
+  const renderSharedGroundControls = () => (
+    <>
+      <div className="ledger-group-label">Airport Access &amp; Destination Ground</div>
+
+      <div className="ledger-row">
+        <span className="ledger-row-label">Home Access ({originIata || 'Airport'})</span>
+        <div className="segmented" role="group" aria-label="Home airport access">
+          <button
+            id="btn-step2-home-parking"
+            type="button"
+            className={`seg-btn ${flyGround.homeAccessMode === 'parking' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ homeAccessMode: 'parking' })}
+          >
+            Parking
+          </button>
+          <button
+            id="btn-step2-home-dropoff"
+            type="button"
+            className={`seg-btn ${flyGround.homeAccessMode === 'dropoff' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ homeAccessMode: 'dropoff' })}
+          >
+            Drop-Off ($0)
+          </button>
+          <button
+            id="btn-step2-home-rideshare"
+            type="button"
+            className={`seg-btn ${flyGround.homeAccessMode === 'rideshare' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ homeAccessMode: 'rideshare' })}
+          >
+            Rideshare
+          </button>
+        </div>
       </div>
 
-      {col.lines.map((line) => (
-        <div key={line.key} className="ledger-row">
-          <div className="ledger-row-label">
-            <span>{line.label}</span>
-            {line.note || line.surpassMultiplierLabel ? (
-              <span className="ledger-row-sub">
-                {line.note ?? ''}
-                {line.note && line.surpassMultiplierLabel ? ' · ' : ''}
-                {line.surpassMultiplierLabel ? `${line.surpassMultiplierLabel} (${formatPoints(line.pointsEarned)})` : ''}
-              </span>
-            ) : null}
-          </div>
-          <span className="ledger-row-val">{formatUsd(line.amountUsd, 2)}</span>
-        </div>
-      ))}
-
-      <div className="rate-col-foot" style={{ marginTop: '0.85rem', padding: '0.85rem 0 0', background: 'transparent' }}>
-        <div className="foot-line">
-          <span>Transport Subtotal</span>
-          <span className="val">{formatUsd(col.transportSubtotalUsd, 2)}</span>
-        </div>
-        <div className="foot-line">
-          <span>
-            {isFamilyStay
-              ? 'Lodging (Staying with Family)'
-              : `Hotel Cash Gross (${hilton.bookingMode === 'points' ? 'Points Stay' : `${trip.nights}n`})`}
+      {flyGround.homeAccessMode === 'dropoff' ? (
+        <div className="ledger-row">
+          <span className="ledger-row-label">
+            <span>Home Airport Drop-Off</span>
+            <span className="ledger-row-sub">Family or friend drop-off &amp; pickup</span>
           </span>
-          <span className="val">{formatUsd(col.hotelGrossCashUsd, 2)}</span>
+          <span className="ledger-row-val text-savings">$0.00</span>
         </div>
-        {col.amortizedCardFeeUsd > 0 ? (
-          <div className="foot-line">
-            <span>Amortized Surpass Fee</span>
-            <span className="val">{formatUsd(col.amortizedCardFeeUsd, 2)}</span>
+      ) : flyGround.homeAccessMode === 'parking' ? (
+        <div
+          className="grid-2"
+          style={{
+            gap: '0.65rem',
+            padding: '0.55rem 0',
+            borderBottom: '1px solid var(--rule-hairline)',
+          }}
+        >
+          <div className="field">
+            <label className="field-label" htmlFor="input-fly-park-days">
+              Parking Days
+            </label>
+            <NumericInput
+              id="input-fly-park-days"
+              value={flyGround.airportParkingDays}
+              decimals={0}
+              suffix="d"
+              onChange={(val) => onUpdateFlyGround({ airportParkingDays: val })}
+            />
           </div>
-        ) : null}
-        <div className="foot-line" style={{ color: 'var(--ink-primary)' }}>
-          <span>Gross Cash Out-of-Pocket</span>
-          <span className="val">{formatUsd(col.grossCashOutOfPocketUsd, 2)}</span>
+          <div className="field">
+            <label className="field-label" htmlFor="input-fly-park-rate">
+              Daily Rate
+            </label>
+            <NumericInput
+              id="input-fly-park-rate"
+              value={flyGround.airportDailyParkingRate}
+              prefix="$"
+              onChange={(val) => onUpdateFlyGround({ airportDailyParkingRate: val })}
+            />
+          </div>
         </div>
-        {col.surpassCreditAppliedUsd > 0 ? (
-          <div className="foot-line savings">
-            <span>Amex Surpass Hilton Credit</span>
-            <span className="val">-{formatUsd(col.surpassCreditAppliedUsd, 2)}</span>
-          </div>
-        ) : null}
-        {col.fnbCashOffsetAppliedUsd > 0 ? (
-          <div className="foot-line savings">
-            <span>MyWay F&amp;B Credit Offset</span>
-            <span className="val">-{formatUsd(col.fnbCashOffsetAppliedUsd, 2)}</span>
-          </div>
-        ) : null}
-        <div className="foot-line" style={{ color: 'var(--ink-primary)' }}>
-          <span>Post-Credit Cash Out-of-Pocket</span>
-          <span className="val">{formatUsd(col.postCreditCashOutOfPocketUsd, 2)}</span>
+      ) : (
+        <div className="ledger-row">
+          <label className="ledger-row-label" htmlFor="input-fly-home-rideshare">
+            <span>Home Rideshare (RT)</span>
+          </label>
+          <NumericInput
+            id="input-fly-home-rideshare"
+            className="inline-num"
+            value={flyGround.homeAirportRideshareRT}
+            prefix="$"
+            onChange={(val) => onUpdateFlyGround({ homeAirportRideshareRT: val })}
+          />
         </div>
-        <div className="foot-line champagne">
-          <span>Points Earned ({formatPoints(col.totalPointsEarned)})</span>
-          <span className="val">-{formatUsd(col.totalPointsEarnedValueUsd, 2)}</span>
-        </div>
-        {results.hotel.activeStay.totalPointsRedeemed > 0 ? (
-          <div className="foot-line">
-            <span>Award Points Redeemed (Tracked Separately)</span>
-            <span className="val">{formatPoints(results.hotel.activeStay.totalPointsRedeemed)}</span>
-          </div>
-        ) : null}
-        <div className="foot-line total">
-          <span>Net Effective Cost</span>
-          <span className="val">{formatUsd(col.netEffectiveCostUsd, 2)}</span>
+      )}
+
+      <div className="ledger-row">
+        <span className="ledger-row-label">Destination ({destIata || 'Ground'})</span>
+        <div className="segmented" role="group" aria-label="Destination ground transport">
+          <button
+            id="btn-step2-dest-family-pickup"
+            type="button"
+            className={`seg-btn ${flyGround.destGroundMode === 'family_pickup' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ destGroundMode: 'family_pickup' })}
+          >
+            Family Pickup ($0)
+          </button>
+          <button
+            id="btn-step2-dest-rental"
+            type="button"
+            className={`seg-btn ${flyGround.destGroundMode === 'rental' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ destGroundMode: 'rental' })}
+          >
+            Rental Car
+          </button>
+          <button
+            id="btn-step2-dest-rideshare"
+            type="button"
+            className={`seg-btn ${flyGround.destGroundMode === 'rideshare' ? 'active' : ''}`}
+            onClick={() => onUpdateFlyGround({ destGroundMode: 'rideshare' })}
+          >
+            Rideshare
+          </button>
         </div>
       </div>
-    </div>
+
+      {flyGround.destGroundMode === 'family_pickup' ? (
+        <div className="ledger-row">
+          <span className="ledger-row-label">
+            <span>Family Pickup / Borrow Car</span>
+            <span className="ledger-row-sub">No rental car or rideshare needed</span>
+          </span>
+          <span className="ledger-row-val text-savings">$0.00</span>
+        </div>
+      ) : flyGround.destGroundMode === 'rideshare' ? (
+        <div className="ledger-row">
+          <label className="ledger-row-label" htmlFor="input-fly-dest-rideshare">
+            <span>Destination Rideshare</span>
+          </label>
+          <NumericInput
+            id="input-fly-dest-rideshare"
+            className="inline-num"
+            value={flyGround.destRideshareTotal}
+            prefix="$"
+            onChange={(val) => onUpdateFlyGround({ destRideshareTotal: val })}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="toggle-row">
+            <div className="toggle-label-group">
+              <span className="toggle-title">National Emerald Executive (-12%)</span>
+              <span className="toggle-desc">
+                {wallet.amexHiltonSurpass
+                  ? `Surpass perk saves ${formatUsd(activeFlyCol.nationalExecutiveSavingsUsd)}`
+                  : 'Enable Amex Surpass in Setup wallet'}
+              </span>
+            </div>
+            <button
+              id="toggle-fly-national"
+              type="button"
+              role="switch"
+              aria-checked={flyGround.useNationalExecutive && wallet.amexHiltonSurpass}
+              disabled={!wallet.amexHiltonSurpass}
+              className={`switch-btn ${
+                flyGround.useNationalExecutive && wallet.amexHiltonSurpass ? 'on' : ''
+              }`}
+              onClick={() =>
+                onUpdateFlyGround({
+                  useNationalExecutive: !flyGround.useNationalExecutive,
+                })
+              }
+            >
+              <span className="switch-thumb" />
+            </button>
+          </div>
+          <div
+            className="grid-2"
+            style={{
+              gap: '0.65rem',
+              padding: '0.55rem 0',
+              borderBottom: '1px solid var(--rule-hairline)',
+            }}
+          >
+            <div className="field">
+              <label className="field-label" htmlFor="input-fly-rental-rate">
+                Rental / Nt
+              </label>
+              <NumericInput
+                id="input-fly-rental-rate"
+                value={flyGround.dailyRentalRate}
+                prefix="$"
+                onChange={(val) => onUpdateFlyGround({ dailyRentalRate: val })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="input-fly-rental-tax">
+                Taxes/Fees
+              </label>
+              <NumericInput
+                id="input-fly-rental-tax"
+                value={flyGround.rentalTaxesFees}
+                prefix="$"
+                onChange={(val) => onUpdateFlyGround({ rentalTaxesFees: val })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="input-fly-rental-fuel">
+                Fuel (6x)
+              </label>
+              <NumericInput
+                id="input-fly-rental-fuel"
+                value={flyGround.rentalFuelUsd}
+                prefix="$"
+                onChange={(val) => onUpdateFlyGround({ rentalFuelUsd: val })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="input-fly-dest-parking">
+                Hotel Parking / Nt
+              </label>
+              <NumericInput
+                id="input-fly-dest-parking"
+                value={flyGround.destHotelDailyParking}
+                prefix="$"
+                onChange={(val) => onUpdateFlyGround({ destHotelDailyParking: val })}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </>
   );
+
+  const renderLedgerReconciliation = (col: TravelModeResult) => {
+    const activeStay = results.hotel.activeStay;
+    const isFly = col.mode !== 'drive';
+    const receiptTitle = isFly ? `Fly (${activeTierLabel})` : 'Drive';
+
+    return (
+      <div className="detail-ledger-panel paper-panel tabular-nums" id="step2-receipt-panel">
+        {isFly && col.isUnpricedFlight ? (
+          <div className="editorial-note champagne" style={{ marginBottom: '0.85rem' }}>
+            <strong>Enter airfare or refresh</strong> — Airfare is currently $0. Enter a manual
+            quote or click Refresh Live Data above to compare Fly vs. Drive.
+          </div>
+        ) : null}
+
+        {/* Section 1: Transport */}
+        <div className="ledger-group-label" style={{ paddingTop: 0 }}>
+          1. Transport ({receiptTitle})
+        </div>
+
+        {col.lines.map((line) => (
+          <div key={line.key} className="ledger-row">
+            <div className="ledger-row-label">
+              <span>{line.label}</span>
+              {line.note || line.surpassMultiplierLabel ? (
+                <span className="ledger-row-sub">
+                  {line.note ?? ''}
+                  {line.note && line.surpassMultiplierLabel ? ' · ' : ''}
+                  {line.surpassMultiplierLabel
+                    ? `${line.surpassMultiplierLabel} (${formatPoints(line.pointsEarned)})`
+                    : ''}
+                </span>
+              ) : null}
+            </div>
+            <span className="ledger-row-val">{formatUsd(line.amountUsd, 2)}</span>
+          </div>
+        ))}
+
+        <div className="ledger-row receipt-subtotal-row">
+          <span className="ledger-row-label">
+            <strong>Transport Subtotal</strong>
+          </span>
+          <span className="ledger-row-val">{formatUsd(col.transportSubtotalUsd, 2)}</span>
+        </div>
+
+        {/* Section 2: Lodging */}
+        <div className="ledger-group-label">2. Lodging</div>
+
+        {isFamilyStay ? (
+          <div className="ledger-row">
+            <div className="ledger-row-label">
+              <span>Staying with Family — $0</span>
+              {col.mode === 'drive' && drive.includeEnRouteStop ? (
+                <span className="ledger-row-sub">
+                  En-route Drive overnight stops remain in Transport above
+                </span>
+              ) : null}
+            </div>
+            <span className="ledger-row-val">$0.00</span>
+          </div>
+        ) : hilton.bookingMode === 'points' ? (
+          <>
+            <div className="ledger-row">
+              <div className="ledger-row-label">
+                <span>Points Redeemed ({trip.nights}n Award Stay)</span>
+                <span className="ledger-row-sub">
+                  {formatPoints(activeStay.totalPointsRedeemed)} ≈{' '}
+                  {formatUsd(activeStay.pointsRedeemedValueUsd, 0)} @{' '}
+                  {formatCpp(assumptions.pointValuationUsd)}
+                  {activeStay.freeNightsApplied > 0
+                    ? ` · incl. ${activeStay.freeNightsApplied} 5th Night Free`
+                    : ''}
+                </span>
+              </div>
+              <span className="ledger-row-val">
+                {formatUsd(activeStay.pointsRedeemedValueUsd, 2)}
+              </span>
+            </div>
+            <div className="ledger-row">
+              <div className="ledger-row-label">
+                <span>Resort / Destination Fees</span>
+                <span className="ledger-row-sub">Waived on all-points stays</span>
+              </div>
+              <span className="ledger-row-val text-savings">$0.00</span>
+            </div>
+            {activeStay.grossHotelCashUsd > 0 ? (
+              <div className="ledger-row">
+                <div className="ledger-row-label">
+                  <span>Award Folio / Incidentals</span>
+                </div>
+                <span className="ledger-row-val">
+                  {formatUsd(activeStay.grossHotelCashUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+            {activeStay.surpassCreditAppliedUsd > 0 ? (
+              <div className="ledger-row">
+                <span className="ledger-row-label text-savings">Amex Surpass Hilton Credit</span>
+                <span className="ledger-row-val text-savings">
+                  -{formatUsd(activeStay.surpassCreditAppliedUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+            {activeStay.amortizedCardFeeUsd > 0 ? (
+              <div className="ledger-row">
+                <span className="ledger-row-label">Amortized Surpass Annual Fee</span>
+                <span className="ledger-row-val">
+                  {formatUsd(activeStay.amortizedCardFeeUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+            {activeStay.fnbCreditValueUsd > 0 ? (
+              <div className="ledger-row">
+                <div className="ledger-row-label">
+                  <span>MyWay F&amp;B / Dining Perk</span>
+                  <span className="ledger-row-sub">
+                    Lodging perk offset (does not reduce Transport cash)
+                  </span>
+                </div>
+                <span className="ledger-row-val text-savings">
+                  -{formatUsd(activeStay.fnbCreditValueUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <div className="ledger-row">
+              <div className="ledger-row-label">
+                <span>
+                  Hotel Cash ({trip.nights}n × {formatUsd(hilton.nightlyCashRate, 0)})
+                </span>
+                <span className="ledger-row-sub">
+                  {hilton.selectedPropertyName || results.hotel.brand.name}
+                </span>
+              </div>
+              <span className="ledger-row-val">{formatUsd(activeStay.roomSubtotalUsd, 2)}</span>
+            </div>
+            <div className="ledger-row">
+              <span className="ledger-row-label">Hotel Taxes ({hilton.taxRatePct}%)</span>
+              <span className="ledger-row-val">{formatUsd(activeStay.taxesUsd, 2)}</span>
+            </div>
+            {activeStay.resortFeesUsd > 0 ? (
+              <div className="ledger-row">
+                <span className="ledger-row-label">
+                  Resort / Destination Fees ({trip.nights}n)
+                </span>
+                <span className="ledger-row-val">{formatUsd(activeStay.resortFeesUsd, 2)}</span>
+              </div>
+            ) : null}
+            {activeStay.surpassCreditAppliedUsd > 0 ? (
+              <div className="ledger-row">
+                <span className="ledger-row-label text-savings">Amex Surpass Hilton Credit</span>
+                <span className="ledger-row-val text-savings">
+                  -{formatUsd(activeStay.surpassCreditAppliedUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+            {activeStay.amortizedCardFeeUsd > 0 ? (
+              <div className="ledger-row">
+                <span className="ledger-row-label">Amortized Surpass Annual Fee</span>
+                <span className="ledger-row-val">
+                  {formatUsd(activeStay.amortizedCardFeeUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+            <div className="ledger-row receipt-subtotal-row">
+              <span className="ledger-row-label">
+                <strong>Hotel Cash After Surpass Credit</strong>
+              </span>
+              <span className="ledger-row-val">
+                {formatUsd(activeStay.hotelCashAfterCreditUsd + activeStay.amortizedCardFeeUsd, 2)}
+              </span>
+            </div>
+            {activeStay.fnbCreditValueUsd > 0 ? (
+              <div className="ledger-row">
+                <div className="ledger-row-label">
+                  <span>MyWay F&amp;B / Dining Perk</span>
+                  <span className="ledger-row-sub">
+                    Lodging perk offset (does not reduce Transport cash)
+                  </span>
+                </div>
+                <span className="ledger-row-val text-savings">
+                  -{formatUsd(activeStay.fnbCreditValueUsd, 2)}
+                </span>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {/* Reconciled Trip Totals */}
+        <div
+          className="rate-col-foot"
+          style={{ marginTop: '0.85rem', padding: '0.85rem 0 0', background: 'transparent' }}
+        >
+          <div className="foot-line" style={{ color: 'var(--ink-primary)' }}>
+            <span>
+              <strong>Total Cash Out-of-Pocket</strong>
+            </span>
+            <span className="val">{formatUsd(col.postCreditCashOutOfPocketUsd, 2)}</span>
+          </div>
+          <div className="field-hint" style={{ marginTop: '-0.25rem', fontSize: '0.78rem' }}>
+            Transport ({formatUsd(col.transportSubtotalUsd, 2)}) + Hotel Cash after Surpass credit (
+            {formatUsd(col.hotelCashAfterCreditUsd + col.amortizedCardFeeUsd, 2)})
+          </div>
+
+          {col.pointsRedeemedValueUsd > 0 ? (
+            <div className="foot-line">
+              <span>
+                Points Redeemed ({formatPoints(activeStay.totalPointsRedeemed)} @{' '}
+                {formatCpp(assumptions.pointValuationUsd)})
+              </span>
+              <span className="val">+{formatUsd(col.pointsRedeemedValueUsd, 2)}</span>
+            </div>
+          ) : null}
+          {col.fnbCreditValueUsd > 0 ? (
+            <div className="foot-line savings">
+              <span>MyWay F&amp;B / Dining Perk</span>
+              <span className="val">-{formatUsd(col.fnbCreditValueUsd, 2)}</span>
+            </div>
+          ) : null}
+          <div className="foot-line champagne">
+            <span>Points Earned ({formatPoints(col.totalPointsEarned)})</span>
+            <span className="val">-{formatUsd(col.totalPointsEarnedValueUsd, 2)}</span>
+          </div>
+          <div className="foot-line total">
+            <span>Total Effective Trip Cost</span>
+            <span className="val">{formatUsd(col.netEffectiveCostUsd, 2)}</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const renderLiveItineraryPicker = (
     bucket: 'budget' | 'standard',
@@ -399,7 +785,10 @@ export function Tab2CostEngine({
               {provenanceHeading}
             </span>
             {!flightsDatesMismatch && (priceBadge || typicalRangeText) ? (
-              <span className="provenance-tag tabular-nums" style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span
+                className="provenance-tag tabular-nums"
+                style={{ display: 'inline-flex', gap: '0.45rem', flexWrap: 'wrap' }}
+              >
                 {priceBadge ? <span className={priceBadge.className}>{priceBadge.label}</span> : null}
                 {typicalRangeText ? <span>{typicalRangeText}</span> : null}
               </span>
@@ -419,6 +808,7 @@ export function Tab2CostEngine({
           <div className="itinerary-list tabular-nums">
             {itineraries.map((it) => {
               const active = selectedId === it.id;
+              const optionSchedule = formatLiveItineraryScheduleLine(it, originIata, destIata);
               return (
                 <button
                   key={it.id}
@@ -440,10 +830,12 @@ export function Tab2CostEngine({
                   }
                 >
                   <div className="itinerary-option-main">
-                    <strong>{it.airlineName}</strong>
+                    <strong>{optionSchedule ?? it.airlineName}</strong>
                     <span className="itinerary-meta">
                       {it.stopsLabel} · {formatHours(it.roundTripDurationHours)} RT
-                      {it.flightNumbers.length > 0 ? ` · ${it.flightNumbers.join('/')}` : ''}
+                      {!optionSchedule && it.flightNumbers.length > 0
+                        ? ` · ${it.flightNumbers.join('/')}`
+                        : ''}
                     </span>
                   </div>
                   <div className="itinerary-option-price">
@@ -504,7 +896,10 @@ export function Tab2CostEngine({
       );
     }
 
-    if (flightsData?.status === 'quota_reached' || (!flightsData?.budgetItineraries?.length && quotaNotice)) {
+    if (
+      flightsData?.status === 'quota_reached' ||
+      (!flightsData?.budgetItineraries?.length && quotaNotice)
+    ) {
       const unlockDate = flightsData?.nextUnlockDate || quotaNotice?.nextUnlockDate || 'next week';
       const usedCount = flightsData?.used ?? quotaNotice?.used ?? 0;
       const ceiling = flightsData?.weekCeiling ?? quotaNotice?.weekCeiling ?? 55;
@@ -542,7 +937,15 @@ export function Tab2CostEngine({
 
     return (
       <div className="editorial-note" style={{ marginBottom: '0.9rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.5rem',
+            flexWrap: 'wrap',
+          }}
+        >
           <span className="provenance-tag">MANUAL · ENTER LIVE FARE</span>
           <a
             id={`link-google-flights-${bucket}`}
@@ -569,7 +972,7 @@ export function Tab2CostEngine({
       <div className="section-head">
         <div>
           <span className="section-eyebrow">Step 2 of 4 · Side-by-Side Comparison</span>
-          <h2 className="section-title">Drive vs. Fly Budget vs. Fly Standard</h2>
+          <h2 className="section-title">Drive vs. Fly</h2>
           <p className="section-deck">
             Equal-footing comparison for {trip.travelers}{' '}
             {trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} · {trip.nights} nights ·{' '}
@@ -594,8 +997,8 @@ export function Tab2CostEngine({
         </div>
       </div>
 
-      {/* Lightweight Max Stops Mirror + Top 3-Column Side-by-Side Matrix */}
-      <section aria-label="Side-by-Side Travel Mode Matrix">
+      {/* Max Stops Bar + Clean 2-Column Comparison Matrix: DRIVE | FLY */}
+      <section aria-label="Side-by-Side Drive vs Fly Matrix">
         <div className="max-stops-bar max-stops-bar-light" id="compare-max-stops-control">
           <div className="max-stops-bar-left">
             <span className="max-stops-label">Max Stops</span>
@@ -717,30 +1120,23 @@ export function Tab2CostEngine({
           })()
         ) : null}
 
-        <table className="compare-matrix-table tabular-nums">
+        <table className="compare-matrix-table compare-matrix-2col tabular-nums">
           <thead>
             <tr>
               <th className="matrix-metric-col">Comparison</th>
-              {columnOrder.map((col) => {
-                const isExplicitChosen = chosenMode === col.mode;
-                const isHighlighted =
-                  isExplicitChosen ||
-                  (chosenMode === null && flightSelection.effectiveSelectedMode === col.mode);
-                const isLowerNetFlight =
-                  showLowerNetTag &&
-                  col.mode !== 'drive' &&
-                  flightSelection.lowerNetFlightMode === col.mode;
+              {twoColEntries.map((entry) => {
+                const isExplicitChosen = chosenMode === entry.topMode;
                 return (
                   <th
-                    key={col.mode}
-                    id={`matrix-head-${col.mode}`}
-                    className={`matrix-mode-col ${isHighlighted ? 'chosen' : ''}`}
+                    key={entry.topMode}
+                    id={`matrix-head-${entry.topMode}`}
+                    className={`matrix-mode-col ${isExplicitChosen ? 'chosen' : ''}`}
                   >
-                    <span className="matrix-col-title">{col.label}</span>
+                    <span className="matrix-col-title">{entry.heading}</span>
+                    {entry.sublabel ? (
+                      <span className="matrix-tier-sublabel">{entry.sublabel}</span>
+                    ) : null}
                     <span className="matrix-head-pills">
-                      {isLowerNetFlight ? (
-                        <span className="matrix-lower-net-pill">Lower Net</span>
-                      ) : null}
                       {isExplicitChosen ? (
                         <span className="matrix-chosen-pill">CHOSEN</span>
                       ) : null}
@@ -753,75 +1149,54 @@ export function Tab2CostEngine({
           <tbody>
             <tr>
               <td className="matrix-metric-label">Route / Carrier</td>
-              {columnOrder.map((col) => (
-                <td key={col.mode} className="matrix-mode-cell">
-                  <div className="matrix-primary-text">
-                    {col.noMatchingFlightsLabel ?? col.carrierSummaryLabel}
-                  </div>
-                  <div className="matrix-sub-tag">
-                    {col.mode !== 'drive' &&
-                    flightsDatesMismatch &&
-                    col.fareProvenanceLabel === 'LIVE · GOOGLE FLIGHTS'
-                      ? `STALE · PRIOR DATES (${flightsData!.outboundDate})`
-                      : col.fareProvenanceLabel}
-                  </div>
-                  {col.mode === 'fly_budget' && !col.noMatchingFlightsLabel && col.budgetSlotNotice ? (
-                    <div id="budget-slot-notice" className="matrix-sub-note">
-                      {col.budgetSlotNotice}
+              {twoColEntries.map((entry) => {
+                const { col, topMode } = entry;
+                return (
+                  <td key={topMode} className="matrix-mode-cell">
+                    <div className="matrix-primary-text">
+                      {col.noMatchingFlightsLabel ??
+                        (col.isUnpricedFlight
+                          ? 'Enter airfare or refresh'
+                          : col.carrierSummaryLabel)}
                     </div>
-                  ) : null}
-                  {col.mode === 'fly_budget' && flightSelection.budgetMoreExpensive ? (
-                    <div id="budget-more-expensive-notice" className="budget-alert-inline">
-                      <span>
-                        Costs {budgetMoreExpensiveAmountLabel} more than Standard after bags/seats
-                      </span>
-                      <button
-                        id="btn-switch-to-standard"
-                        type="button"
-                        className="btn-link budget-switch-btn"
-                        onClick={handleSwitchToStandard}
-                      >
-                        Switch to Standard
-                      </button>
+                    <div className="matrix-sub-tag">
+                      {topMode === 'fly' &&
+                      flightsDatesMismatch &&
+                      col.fareProvenanceLabel === 'LIVE · GOOGLE FLIGHTS'
+                        ? `STALE · PRIOR DATES (${flightsData!.outboundDate})`
+                        : col.fareProvenanceLabel}
                     </div>
-                  ) : null}
-                </td>
-              ))}
-            </tr>
-            <tr>
-              <td className="matrix-metric-label">Gross Cash (RT total)</td>
-              <td id="drive-gross-total" className="matrix-num">
-                {formatUsd(driveCol.grossCashOutOfPocketUsd)}
-              </td>
-              <td id="budget-gross-total" className="matrix-num">
-                {budgetCol.noMatchingFlightsLabel
-                  ? '—'
-                  : formatUsd(budgetCol.grossCashOutOfPocketUsd)}
-              </td>
-              <td id="standard-gross-total" className="matrix-num">
-                {standardCol.noMatchingFlightsLabel
-                  ? '—'
-                  : formatUsd(standardCol.grossCashOutOfPocketUsd)}
-              </td>
+                    {topMode === 'fly' && col.itineraryScheduleLine ? (
+                      <div className="matrix-itinerary-block">
+                        <div className="itinerary-schedule-line">{col.itineraryScheduleLine}</div>
+                        <div className="itinerary-return-note">{RETURN_FLIGHT_TIMES_FALLBACK}</div>
+                      </div>
+                    ) : null}
+                    {topMode === 'fly' &&
+                    flightFareTier === 'budget' &&
+                    !activeFlyUnavailable &&
+                    col.budgetSlotNotice ? (
+                      <div id="budget-slot-notice" className="matrix-sub-note">
+                        {col.budgetSlotNotice}
+                      </div>
+                    ) : null}
+                  </td>
+                );
+              })}
             </tr>
             <tr className="matrix-subtotal-row">
-              <td className="matrix-metric-label">Post-Credit Cash (RT total)</td>
+              <td className="matrix-metric-label">Total Cash Out-of-Pocket (RT)</td>
               <td id="drive-cash-total" className="matrix-num">
                 {formatUsd(driveCol.postCreditCashOutOfPocketUsd)}
               </td>
-              <td id="budget-cash-total" className="matrix-num">
-                {budgetCol.noMatchingFlightsLabel
+              <td id="fly-cash-total" className="matrix-num">
+                {activeFlyUnavailable
                   ? '—'
-                  : formatUsd(budgetCol.postCreditCashOutOfPocketUsd)}
-              </td>
-              <td id="standard-cash-total" className="matrix-num">
-                {standardCol.noMatchingFlightsLabel
-                  ? '—'
-                  : formatUsd(standardCol.postCreditCashOutOfPocketUsd)}
+                  : formatUsd(activeFlyCol.postCreditCashOutOfPocketUsd)}
               </td>
             </tr>
             <tr className="matrix-net-row">
-              <td className="matrix-metric-label">Net Effective Cost (RT total)</td>
+              <td className="matrix-metric-label">Total Effective Trip Cost (RT)</td>
               <td id="drive-net-total" className="matrix-num matrix-hero-num">
                 <div>{formatUsd(driveCol.netEffectiveCostUsd)}</div>
                 {trip.travelers === 2 ? (
@@ -830,29 +1205,17 @@ export function Tab2CostEngine({
                   </div>
                 ) : null}
               </td>
-              <td id="budget-net-total" className="matrix-num matrix-hero-num">
-                {budgetCol.noMatchingFlightsLabel ? (
-                  '—'
+              <td id="fly-net-total" className="matrix-num matrix-hero-num">
+                {activeFlyUnavailable ? (
+                  <div className="matrix-sub-note">
+                    {activeFlyCol.noMatchingFlightsLabel ?? 'Enter airfare or refresh'}
+                  </div>
                 ) : (
                   <>
-                    <div>{formatUsd(budgetCol.netEffectiveCostUsd)}</div>
+                    <div>{formatUsd(activeFlyCol.netEffectiveCostUsd)}</div>
                     {trip.travelers === 2 ? (
                       <div className="matrix-sub-note">
-                        {formatUsd(budgetCol.netEffectiveCostUsd / 2)}/ea
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </td>
-              <td id="standard-net-total" className="matrix-num matrix-hero-num">
-                {standardCol.noMatchingFlightsLabel ? (
-                  '—'
-                ) : (
-                  <>
-                    <div>{formatUsd(standardCol.netEffectiveCostUsd)}</div>
-                    {trip.travelers === 2 ? (
-                      <div className="matrix-sub-note">
-                        {formatUsd(standardCol.netEffectiveCostUsd / 2)}/ea
+                        {formatUsd(activeFlyCol.netEffectiveCostUsd / 2)}/ea
                       </div>
                     ) : null}
                   </>
@@ -861,32 +1224,39 @@ export function Tab2CostEngine({
             </tr>
             <tr>
               <td className="matrix-metric-label">Door-to-Door Time</td>
-              {columnOrder.map((col) => {
-                if (col.noMatchingFlightsLabel) {
+              {twoColEntries.map((entry) => {
+                const { col, topMode } = entry;
+                if (topMode === 'fly' && activeFlyUnavailable) {
                   return (
-                    <td key={col.mode} className="matrix-num">
+                    <td key={topMode} className="matrix-num">
                       <div>—</div>
-                      <div className="matrix-sub-note">{col.noMatchingFlightsLabel}</div>
+                      <div className="matrix-sub-note">
+                        {col.noMatchingFlightsLabel ?? 'Enter airfare or refresh'}
+                      </div>
                     </td>
                   );
                 }
-                const lowestNetCol = findLowestNetColumn(columnOrder);
-                const compactTradeoff = formatCompactTradeoffLabel(col, lowestNetCol, driveCol);
+                const compactTradeoff =
+                  !activeFlyUnavailable
+                    ? formatCompactTradeoffLabel(col, lowestNetCol, driveCol)
+                    : null;
                 return (
-                  <td key={col.mode} className="matrix-num">
+                  <td key={topMode} className="matrix-num">
                     <div>
-                      {col.mode === 'drive'
+                      {topMode === 'drive'
                         ? `${formatHours(col.totalTravelHours)} RT`
                         : `${formatHours(col.totalTravelHours)} RT door-to-door`}
                     </div>
-                    {col.mode === 'drive' && driveBreakdownLine ? (
+                    {topMode === 'drive' && driveBreakdownLine ? (
                       <div id="drive-time-breakdown-line" className="matrix-sub-note">
                         {driveBreakdownLine}
                       </div>
                     ) : (
-                      <div className="matrix-sub-note">{formatEachWayHours(col.totalTravelHours)}</div>
+                      <div className="matrix-sub-note">
+                        {formatEachWayHours(col.totalTravelHours)}
+                      </div>
                     )}
-                    {col.mode === 'drive' && drive.includeEnRouteStop ? (
+                    {topMode === 'drive' && drive.includeEnRouteStop ? (
                       <div className="matrix-sub-note">
                         + 2 overnight stops (driving/rest hrs only)
                       </div>
@@ -906,35 +1276,38 @@ export function Tab2CostEngine({
             </tr>
             <tr>
               <td className="matrix-metric-label">Fare + Bags + Seats / Road</td>
-              {columnOrder.map((col) => (
-                <td key={col.mode} className="matrix-num">
-                  {col.noMatchingFlightsLabel ? (
-                    <span>—</span>
-                  ) : (
-                    <>
-                      <div>{summarizeBagAndParking(col)}</div>
-                      {col.checkedBagWaiverLabel ? (
-                        <div className="matrix-sub-note text-savings">
-                          {col.checkedBagWaiverLabel}
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                </td>
-              ))}
+              {twoColEntries.map((entry) => {
+                const { col, topMode } = entry;
+                return (
+                  <td key={topMode} className="matrix-num">
+                    {topMode === 'fly' && activeFlyUnavailable ? (
+                      <span>—</span>
+                    ) : (
+                      <>
+                        <div>{summarizeBagAndParking(col)}</div>
+                        {col.checkedBagWaiverLabel ? (
+                          <div className="matrix-sub-note text-savings">
+                            {col.checkedBagWaiverLabel}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </td>
+                );
+              })}
             </tr>
             <tr className="matrix-choice-row">
               <td className="matrix-metric-label">Preference</td>
-              {columnOrder.map((col) => {
-                const isChosen = chosenMode === col.mode;
+              {twoColEntries.map((entry) => {
+                const isChosen = chosenMode === entry.topMode;
                 return (
-                  <td key={col.mode} className="matrix-num">
+                  <td key={entry.topMode} className="matrix-num">
                     <div className="matrix-action-stack">
                       <button
-                        id={`btn-choose-${col.mode}`}
+                        id={`btn-choose-${entry.topMode}`}
                         type="button"
                         className={`btn btn-sm matrix-choose-btn ${isChosen ? 'btn-primary' : ''}`}
-                        onClick={() => onChooseMode(col.mode)}
+                        onClick={() => onChooseMode(entry.topMode)}
                       >
                         <span className="desktop-only-label">
                           {isChosen ? 'Chosen' : 'Choose This Option'}
@@ -947,9 +1320,9 @@ export function Tab2CostEngine({
                         type="button"
                         className="btn-link"
                         style={{ fontSize: '0.75rem' }}
-                        onClick={() => onSelectModeTab(col.mode)}
+                        onClick={() => onSelectModeTab(entry.topMode)}
                       >
-                        {activeModeTab === col.mode ? 'Editing' : 'Edit'}
+                        {activeModeTab === entry.topMode ? 'Editing' : 'Edit'}
                       </button>
                     </div>
                   </td>
@@ -960,11 +1333,11 @@ export function Tab2CostEngine({
         </table>
       </section>
 
-      {/* Single Clean NYT Horizontal Stacked Comparison Bar */}
+      {/* Clean 2-Row NYT Horizontal Stacked Comparison Bar */}
       <section className="nyt-chart-block">
         <div className="nyt-chart-header">
           <h3 className="sub-section-title" style={{ fontSize: '1.1rem' }}>
-            Cash Breakdown &amp; Points/Credit Offsets
+            Cash Breakdown &amp; Rewards / Points Impact
           </h3>
           <div className="nyt-legend">
             <span className="nyt-legend-item">
@@ -987,39 +1360,51 @@ export function Tab2CostEngine({
         </div>
 
         <div className="nyt-bar-rows tabular-nums">
-          {columnOrder.map((col) => {
-            if (col.noMatchingFlightsLabel) {
+          {twoColEntries.map((entry) => {
+            const { col, topMode, heading, sublabel } = entry;
+            const rowLabel = sublabel ? `${heading} (${sublabel})` : heading;
+            if (topMode === 'fly' && activeFlyUnavailable) {
               return (
-                <div key={col.mode} className="nyt-bar-row">
+                <div key={topMode} className="nyt-bar-row">
                   <div className="nyt-bar-label">
-                    {col.label}
-                    <div style={{ fontSize: '0.78rem', fontWeight: 400, color: 'var(--ink-secondary)' }}>
+                    {rowLabel}
+                    <div
+                      style={{
+                        fontSize: '0.78rem',
+                        fontWeight: 400,
+                        color: 'var(--ink-secondary)',
+                      }}
+                    >
                       —
                     </div>
                   </div>
-                  <div className="nyt-bar-track" aria-label={`${col.label} no matching flights`} />
+                  <div className="nyt-bar-track" aria-label={`${rowLabel} unpriced`} />
                   <div className="nyt-bar-figures">
-                    <span style={{ color: 'var(--ink-secondary)' }}>{col.noMatchingFlightsLabel}</span>
+                    <span style={{ color: 'var(--ink-secondary)' }}>
+                      {col.noMatchingFlightsLabel ?? 'Enter airfare or refresh'}
+                    </span>
                   </div>
                 </div>
               );
             }
             const pct = (val: number) => `${Math.max(0, (val / maxGrossBar) * 100).toFixed(2)}%`;
-            const offsetTotal =
-              col.surpassCreditAppliedUsd +
-              col.fnbCashOffsetAppliedUsd +
-              col.totalPointsEarnedValueUsd;
 
             return (
-              <div key={col.mode} className="nyt-bar-row">
+              <div key={topMode} className="nyt-bar-row">
                 <div className="nyt-bar-label">
-                  {col.label}
-                  <div style={{ fontSize: '0.78rem', fontWeight: 400, color: 'var(--ink-secondary)' }}>
+                  {rowLabel}
+                  <div
+                    style={{
+                      fontSize: '0.78rem',
+                      fontWeight: 400,
+                      color: 'var(--ink-secondary)',
+                    }}
+                  >
                     {formatHours(col.totalTravelHours)}
                   </div>
                 </div>
 
-                <div className="nyt-bar-track" aria-label={`${col.label} cost segments`}>
+                <div className="nyt-bar-track" aria-label={`${rowLabel} cost segments`}>
                   {col.baseTransportUsd > 0 ? (
                     <div
                       className="nyt-bar-seg"
@@ -1029,7 +1414,9 @@ export function Tab2CostEngine({
                       }}
                       title={`Base Transport: ${formatUsd(col.baseTransportUsd, 2)}`}
                     >
-                      {col.baseTransportUsd / maxGrossBar > 0.1 ? formatUsd(col.baseTransportUsd) : ''}
+                      {col.baseTransportUsd / maxGrossBar > 0.1
+                        ? formatUsd(col.baseTransportUsd)
+                        : ''}
                     </div>
                   ) : null}
                   {col.ancillaryFeesUsd > 0 ? (
@@ -1041,7 +1428,9 @@ export function Tab2CostEngine({
                       }}
                       title={`Bags / Tolls / Seats: ${formatUsd(col.ancillaryFeesUsd, 2)}`}
                     >
-                      {col.ancillaryFeesUsd / maxGrossBar > 0.1 ? formatUsd(col.ancillaryFeesUsd) : ''}
+                      {col.ancillaryFeesUsd / maxGrossBar > 0.1
+                        ? formatUsd(col.ancillaryFeesUsd)
+                        : ''}
                     </div>
                   ) : null}
                   {col.groundAndParkingUsd > 0 ? (
@@ -1075,10 +1464,13 @@ export function Tab2CostEngine({
                 </div>
 
                 <div className="nyt-bar-figures">
-                  <strong>Net {formatUsd(col.netEffectiveCostUsd)}</strong>{' '}
+                  <strong>Effective {formatUsd(col.netEffectiveCostUsd)}</strong>{' '}
                   <span style={{ color: 'var(--ink-secondary)' }}>
-                    (Cash {formatUsd(col.postCreditCashOutOfPocketUsd)} |{' '}
-                    <span className="text-savings">-{formatUsd(offsetTotal)}</span> offset)
+                    (Cash {formatUsd(col.postCreditCashOutOfPocketUsd)}
+                    {col.pointsRedeemedValueUsd > 0
+                      ? ` | +${formatUsd(col.pointsRedeemedValueUsd)} pts`
+                      : ''}
+                    )
                   </span>
                 </div>
               </div>
@@ -1087,22 +1479,33 @@ export function Tab2CostEngine({
         </div>
       </section>
 
-      {/* Tabbed Mode Detail Editor */}
+      {/* 2-Tab Mode Detail Editor: Drive Details | Fly Details */}
       <section className="sub-section">
-        <div className="detail-tabs-bar" role="tablist" aria-label="Mode Detail Editors">
-          {columnOrder.map((col) => (
-            <button
-              key={col.mode}
-              id={`detail-tab-${col.mode}`}
-              type="button"
-              role="tab"
-              aria-selected={activeModeTab === col.mode}
-              className={`detail-tab-btn ${activeModeTab === col.mode ? 'active' : ''}`}
-              onClick={() => onSelectModeTab(col.mode)}
-            >
-              {col.label} Details
-            </button>
-          ))}
+        <div
+          className="detail-tabs-bar detail-tabs-bar-2"
+          role="tablist"
+          aria-label="Mode Detail Editors"
+        >
+          <button
+            id="detail-tab-drive"
+            type="button"
+            role="tab"
+            aria-selected={activeModeTab === 'drive'}
+            className={`detail-tab-btn ${activeModeTab === 'drive' ? 'active' : ''}`}
+            onClick={() => onSelectModeTab('drive')}
+          >
+            Drive Details
+          </button>
+          <button
+            id="detail-tab-fly"
+            type="button"
+            role="tab"
+            aria-selected={activeModeTab === 'fly'}
+            className={`detail-tab-btn ${activeModeTab === 'fly' ? 'active' : ''}`}
+            onClick={() => onSelectModeTab('fly')}
+          >
+            Fly Details ({activeTierLabel})
+          </button>
         </div>
 
         <div className="detail-editor-grid">
@@ -1118,8 +1521,8 @@ export function Tab2CostEngine({
                     <div className="ledger-row-label">
                       <span>IRS Mileage Allowance (IR-2026-29)</span>
                       <span className="ledger-row-sub">
-                        {trip.roundTripMiles} mi × ${assumptions.irsPerMileRate.toFixed(2)}/mi (fuel +
-                        depreciation combined)
+                        {trip.roundTripMiles} mi × ${assumptions.irsPerMileRate.toFixed(2)}/mi (fuel
+                        + depreciation combined)
                       </span>
                     </div>
                     <span className="ledger-row-val">{formatUsd(driveCol.baseTransportUsd, 2)}</span>
@@ -1277,9 +1680,7 @@ export function Tab2CostEngine({
                       min={15}
                       max={85}
                       suffix="mph"
-                      onChange={(val) =>
-                        onUpdateDrive({ avgSpeedMph: Math.max(10, val) })
-                      }
+                      onChange={(val) => onUpdateDrive({ avgSpeedMph: Math.max(10, val) })}
                     />
                   ) : (
                     <NumericInput
@@ -1325,893 +1726,534 @@ export function Tab2CostEngine({
                   </a>
                 </div>
               </>
-            ) : activeModeTab === 'fly_budget' ? (
+            ) : (
               <>
-                {flightSelection.budgetMoreExpensive ? (
+                {/* Fare Tier Segmented Toggle inside Fly Details */}
+                <div className="fly-tier-toggle-box" id="fly-fare-tier-toggle">
                   <div
-                    id="budget-detail-more-expensive-notice"
-                    className="editorial-note champagne tabular-nums"
-                    style={{
-                      marginBottom: '0.85rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.5rem 0.85rem',
-                      flexWrap: 'wrap',
-                    }}
+                    className="segmented"
+                    role="group"
+                    aria-label="Flight fare tier"
+                    style={{ width: '100%' }}
                   >
-                    <span>
-                      Costs {budgetMoreExpensiveAmountLabel} more than Standard after bags/seats
-                    </span>
                     <button
-                      id="btn-detail-switch-to-standard"
+                      id="btn-fly-tier-standard"
                       type="button"
-                      className="btn btn-sm"
-                      onClick={handleSwitchToStandard}
+                      className={`seg-btn ${flightFareTier === 'standard' ? 'active' : ''}`}
+                      style={{ flex: '1 1 50%' }}
+                      onClick={() => onSelectFlightFareTier('standard')}
                     >
-                      Switch to Standard
+                      Standard / Main Cabin (Default)
                     </button>
+                    <button
+                      id="btn-fly-tier-budget"
+                      type="button"
+                      className={`seg-btn ${flightFareTier === 'budget' ? 'active' : ''}`}
+                      style={{ flex: '1 1 50%' }}
+                      onClick={() => onSelectFlightFareTier('budget')}
+                    >
+                      Basic Economy / Budget
+                    </button>
+                  </div>
+                  {budgetVsStandardHint ? (
+                    <div id="fly-tier-comparison-hint" className="fly-tier-hint tabular-nums">
+                      {budgetVsStandardHint}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Selected Outbound Flight Schedule Callout */}
+                {activeFlyCol.itineraryScheduleLine ? (
+                  <div
+                    id="step2-outbound-itinerary-line"
+                    className="editorial-note tabular-nums"
+                    style={{ marginBottom: '0.9rem' }}
+                  >
+                    <div className="itinerary-schedule-line">
+                      {activeFlyCol.itineraryScheduleLine}
+                    </div>
+                    <div className="itinerary-return-note">{RETURN_FLIGHT_TIMES_FALLBACK}</div>
                   </div>
                 ) : null}
 
-                {renderLiveItineraryPicker(
-                  'budget',
-                  flightsData?.budgetItineraries ?? [],
-                  flyBudget.selectedItineraryId,
-                )}
+                {flightFareTier === 'budget' ? (
+                  <>
+                    {renderLiveItineraryPicker(
+                      'budget',
+                      flightsData?.budgetItineraries ?? [],
+                      flyBudget.selectedItineraryId,
+                    )}
 
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="select-budget-carrier">
-                    <span>Budget / Basic Carrier</span>
-                    <span className="ledger-row-sub">Auto-loads airline bag/seat tariff</span>
-                  </label>
-                  <select
-                    id="select-budget-carrier"
-                    className="select-control"
-                    style={{ width: 'auto', minWidth: '175px' }}
-                    value={flyBudget.carrierId}
-                    onChange={(e) =>
-                      onUpdateFlyBudget({ carrierId: e.target.value as CarrierId })
-                    }
-                  >
-                    {BUDGET_CARRIER_ORDER.map((id) => (
-                      <option key={id} value={id}>
-                        {AIRLINE_FEE_PROFILES[id].name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="select-budget-carrier">
+                        <span>Budget / Basic Carrier</span>
+                        <span className="ledger-row-sub">Auto-loads airline bag/seat tariff</span>
+                      </label>
+                      <select
+                        id="select-budget-carrier"
+                        className="select-control"
+                        style={{ width: 'auto', minWidth: '175px' }}
+                        value={flyBudget.carrierId}
+                        onChange={(e) =>
+                          onUpdateFlyBudget({ carrierId: e.target.value as CarrierId })
+                        }
+                      >
+                        {BUDGET_CARRIER_ORDER.map((id) => (
+                          <option key={id} value={id}>
+                            {AIRLINE_FEE_PROFILES[id].name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="input-budget-fare">
-                    <span>RT Airfare / Person ({flyBudget.fareSource === 'live_serpapi' ? 'Live' : 'Manual'})</span>
-                    <span className="ledger-row-sub">
-                      {trip.travelers} {trip.travelers === 1 ? 'adult' : 'adults'} total:{' '}
-                      {formatUsd(trip.travelers * flyBudget.roundTripFarePerPerson)}
-                    </span>
-                  </label>
-                  <NumericInput
-                    id="input-budget-fare"
-                    className="inline-num"
-                    value={flyBudget.roundTripFarePerPerson}
-                    prefix="$"
-                    onChange={(val) =>
-                      onUpdateFlyBudget({
-                        roundTripFarePerPerson: val,
-                        fareSource: 'manual',
-                      })
-                    }
-                  />
-                </div>
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="input-budget-fare">
+                        <span>
+                          RT Airfare / Person (
+                          {flyBudget.fareSource === 'live_serpapi' ? 'Live' : 'Manual'})
+                        </span>
+                        <span className="ledger-row-sub">
+                          {trip.travelers} {trip.travelers === 1 ? 'adult' : 'adults'} total:{' '}
+                          {formatUsd(trip.travelers * flyBudget.roundTripFarePerPerson)}
+                        </span>
+                      </label>
+                      <NumericInput
+                        id="input-budget-fare"
+                        className="inline-num"
+                        value={flyBudget.roundTripFarePerPerson}
+                        prefix="$"
+                        onChange={(val) =>
+                          onUpdateFlyBudget({
+                            roundTripFarePerPerson: val,
+                            fareSource: 'manual',
+                          })
+                        }
+                      />
+                    </div>
 
-                <div className="toggle-row">
-                  <div className="toggle-label-group">
-                    <span className="toggle-title">
-                      Carry-On Bag ({trip.travelers} {trip.travelers === 1 ? 'traveler' : 'travelers'})
-                    </span>
-                    <span className="toggle-desc">
-                      {budgetCol.carryOnWaiverLabel ? (
-                        <strong className="text-savings">{budgetCol.carryOnWaiverLabel}</strong>
-                      ) : flyBudget.includeCarryOn ? (
-                        `${formatUsd(
-                          trip.travelers *
-                            (flyBudget.useCarrierDefaultBags
+                    <div className="toggle-row">
+                      <div className="toggle-label-group">
+                        <span className="toggle-title">
+                          Carry-On Bag ({trip.travelers}{' '}
+                          {trip.travelers === 1 ? 'traveler' : 'travelers'})
+                        </span>
+                        <span className="toggle-desc">
+                          {budgetCol.carryOnWaiverLabel ? (
+                            <strong className="text-savings">
+                              {budgetCol.carryOnWaiverLabel}
+                            </strong>
+                          ) : flyBudget.includeCarryOn ? (
+                            `${formatUsd(
+                              trip.travelers *
+                                (flyBudget.useCarrierDefaultBags
+                                  ? AIRLINE_FEE_PROFILES[flyBudget.carrierId].carryOnIncludedBasic
+                                    ? 0
+                                    : AIRLINE_FEE_PROFILES[flyBudget.carrierId]
+                                        .carryOnFeeRoundTripUsd
+                                  : flyBudget.roundTripCarryOnFeePerPerson),
+                            )} RT`
+                          ) : (
+                            'Personal item only ($0)'
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        id="toggle-budget-carryon"
+                        type="button"
+                        role="switch"
+                        aria-checked={flyBudget.includeCarryOn}
+                        className={`switch-btn ${flyBudget.includeCarryOn ? 'on' : ''}`}
+                        onClick={() =>
+                          onUpdateFlyBudget({ includeCarryOn: !flyBudget.includeCarryOn })
+                        }
+                      >
+                        <span className="switch-thumb" />
+                      </button>
+                    </div>
+
+                    {flyBudget.includeCarryOn && !budgetCol.carryOnWaiverLabel ? (
+                      <div className="ledger-row">
+                        <label className="ledger-row-label" htmlFor="input-budget-carryon">
+                          <span>Carry-On Fee (RT / Person)</span>
+                        </label>
+                        <NumericInput
+                          id="input-budget-carryon"
+                          className="inline-num"
+                          value={
+                            flyBudget.useCarrierDefaultBags
                               ? AIRLINE_FEE_PROFILES[flyBudget.carrierId].carryOnIncludedBasic
                                 ? 0
                                 : AIRLINE_FEE_PROFILES[flyBudget.carrierId].carryOnFeeRoundTripUsd
-                              : flyBudget.roundTripCarryOnFeePerPerson),
-                        )} RT`
-                      ) : (
-                        'Personal item only ($0)'
-                      )}
-                    </span>
-                  </div>
-                  <button
-                    id="toggle-budget-carryon"
-                    type="button"
-                    role="switch"
-                    aria-checked={flyBudget.includeCarryOn}
-                    className={`switch-btn ${flyBudget.includeCarryOn ? 'on' : ''}`}
-                    onClick={() => onUpdateFlyBudget({ includeCarryOn: !flyBudget.includeCarryOn })}
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
+                              : flyBudget.roundTripCarryOnFeePerPerson
+                          }
+                          prefix="$"
+                          onChange={(val) =>
+                            onUpdateFlyBudget({
+                              useCarrierDefaultBags: false,
+                              roundTripCarryOnFeePerPerson: val,
+                            })
+                          }
+                        />
+                      </div>
+                    ) : null}
 
-                {flyBudget.includeCarryOn && !budgetCol.carryOnWaiverLabel ? (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-budget-carryon">
-                      <span>Carry-On Fee (RT / Person)</span>
-                    </label>
-                    <NumericInput
-                      id="input-budget-carryon"
-                      className="inline-num"
-                      value={
-                        flyBudget.useCarrierDefaultBags
-                          ? AIRLINE_FEE_PROFILES[flyBudget.carrierId].carryOnIncludedBasic
-                            ? 0
-                            : AIRLINE_FEE_PROFILES[flyBudget.carrierId].carryOnFeeRoundTripUsd
-                          : flyBudget.roundTripCarryOnFeePerPerson
-                      }
-                      prefix="$"
-                      onChange={(val) =>
-                        onUpdateFlyBudget({
-                          useCarrierDefaultBags: false,
-                          roundTripCarryOnFeePerPerson: val,
-                        })
-                      }
-                    />
-                  </div>
-                ) : null}
-
-                <div className="toggle-row">
-                  <div className="toggle-label-group">
-                    <span className="toggle-title">Add 1st Checked Bag</span>
-                    <span className="toggle-desc">
-                      {budgetCol.checkedBagWaiverLabel ? (
-                        <strong className="text-savings">{budgetCol.checkedBagWaiverLabel}</strong>
-                      ) : flyBudget.includeCheckedBags ? (
-                        'Carrier RT checked bag rate applied'
-                      ) : (
-                        'No checked bag added'
-                      )}
-                    </span>
-                  </div>
-                  <button
-                    id="toggle-budget-checked"
-                    type="button"
-                    role="switch"
-                    aria-checked={flyBudget.includeCheckedBags}
-                    className={`switch-btn ${flyBudget.includeCheckedBags ? 'on' : ''}`}
-                    onClick={() =>
-                      onUpdateFlyBudget({ includeCheckedBags: !flyBudget.includeCheckedBags })
-                    }
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
-
-                {flyBudget.includeCheckedBags && !budgetCol.checkedBagWaiverLabel ? (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-budget-checked">
-                      <span>Checked Bag (RT / Person)</span>
-                    </label>
-                    <NumericInput
-                      id="input-budget-checked"
-                      className="inline-num"
-                      value={
-                        flyBudget.useCarrierDefaultBags
-                          ? AIRLINE_FEE_PROFILES[flyBudget.carrierId].firstCheckedBagFeeRoundTripUsd
-                          : flyBudget.roundTripCheckedBagFeePerPerson
-                      }
-                      prefix="$"
-                      onChange={(val) =>
-                        onUpdateFlyBudget({
-                          useCarrierDefaultBags: false,
-                          roundTripCheckedBagFeePerPerson: val,
-                        })
-                      }
-                    />
-                  </div>
-                ) : null}
-
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="input-budget-seat">
-                    <span>Seat Selection (RT / Person)</span>
-                  </label>
-                  <NumericInput
-                    id="input-budget-seat"
-                    className="inline-num"
-                    value={
-                      flyBudget.includeSeatSelection
-                        ? flyBudget.useCarrierDefaultBags
-                          ? AIRLINE_FEE_PROFILES[flyBudget.carrierId]
-                              .basicSeatSelectionFeeRoundTripUsd
-                          : flyBudget.roundTripSeatFeePerPerson
-                        : 0
-                    }
-                    prefix="$"
-                    onChange={(val) =>
-                      onUpdateFlyBudget({
-                        includeSeatSelection: val > 0,
-                        useCarrierDefaultBags: false,
-                        roundTripSeatFeePerPerson: val,
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="ledger-group-label">Airport Access &amp; Destination Ground</div>
-
-                <div className="ledger-row">
-                  <span className="ledger-row-label">Home Access ({originIata || 'Airport'})</span>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetHomeMode === 'parking' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ homeAccessMode: 'parking' })}
-                    >
-                      Parking
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetHomeMode === 'dropoff' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ homeAccessMode: 'dropoff' })}
-                    >
-                      Drop-Off ($0)
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetHomeMode === 'rideshare' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ homeAccessMode: 'rideshare' })}
-                    >
-                      Rideshare
-                    </button>
-                  </div>
-                </div>
-
-                {effectiveBudgetHomeMode === 'dropoff' ? (
-                  <div className="ledger-row">
-                    <span className="ledger-row-label">
-                      <span>Home Airport Drop-Off</span>
-                      <span className="ledger-row-sub">Family or friend drop-off &amp; pickup</span>
-                    </span>
-                    <span className="ledger-row-val text-savings">$0.00</span>
-                  </div>
-                ) : effectiveBudgetHomeMode === 'parking' ? (
-                  <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
-                    <div className="field">
-                      <label className="field-label" htmlFor="input-budget-park-days">
-                        Parking Days
-                      </label>
-                      <NumericInput
-                        id="input-budget-park-days"
-                        value={flyBudget.airportParkingDays}
-                        decimals={0}
-                        suffix="d"
-                        onChange={(val) => onUpdateFlyBudget({ airportParkingDays: val })}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label" htmlFor="input-budget-park-rate">
-                        Daily Rate
-                      </label>
-                      <NumericInput
-                        id="input-budget-park-rate"
-                        value={flyBudget.airportDailyParkingRate}
-                        prefix="$"
-                        onChange={(val) => onUpdateFlyBudget({ airportDailyParkingRate: val })}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-budget-home-rideshare">
-                      <span>Home Rideshare (RT)</span>
-                    </label>
-                    <NumericInput
-                      id="input-budget-home-rideshare"
-                      className="inline-num"
-                      value={flyBudget.homeAirportRideshareRT}
-                      prefix="$"
-                      onChange={(val) => onUpdateFlyBudget({ homeAirportRideshareRT: val })}
-                    />
-                  </div>
-                )}
-
-                <div className="ledger-row">
-                  <span className="ledger-row-label">Destination ({destIata || 'Ground'})</span>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetDestMode === 'family_pickup' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ destGroundMode: 'family_pickup' })}
-                    >
-                      Family Pickup ($0)
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetDestMode === 'rental' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ destGroundMode: 'rental' })}
-                    >
-                      Rental Car
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveBudgetDestMode === 'rideshare' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyBudget({ destGroundMode: 'rideshare' })}
-                    >
-                      Rideshare
-                    </button>
-                  </div>
-                </div>
-
-                {effectiveBudgetDestMode === 'family_pickup' ? (
-                  <div className="ledger-row">
-                    <span className="ledger-row-label">
-                      <span>Family Pickup / Borrow Car</span>
-                      <span className="ledger-row-sub">No rental car or rideshare needed</span>
-                    </span>
-                    <span className="ledger-row-val text-savings">$0.00</span>
-                  </div>
-                ) : effectiveBudgetDestMode === 'rideshare' ? (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-budget-dest-rideshare">
-                      <span>Destination Rideshare</span>
-                    </label>
-                    <NumericInput
-                      id="input-budget-dest-rideshare"
-                      className="inline-num"
-                      value={flyBudget.destRideshareTotal}
-                      prefix="$"
-                      onChange={(val) => onUpdateFlyBudget({ destRideshareTotal: val })}
-                    />
-                  </div>
-                ) : (
-                  <>
                     <div className="toggle-row">
                       <div className="toggle-label-group">
-                        <span className="toggle-title">National Emerald Executive (-12%)</span>
+                        <span className="toggle-title">Add 1st Checked Bag</span>
                         <span className="toggle-desc">
-                          {wallet.amexHiltonSurpass
-                            ? `Surpass perk saves ${formatUsd(budgetCol.nationalExecutiveSavingsUsd)}`
-                            : 'Enable Amex Surpass in Setup wallet'}
+                          {budgetCol.checkedBagWaiverLabel ? (
+                            <strong className="text-savings">
+                              {budgetCol.checkedBagWaiverLabel}
+                            </strong>
+                          ) : flyBudget.includeCheckedBags ? (
+                            'Carrier RT checked bag rate applied'
+                          ) : (
+                            'No checked bag added'
+                          )}
                         </span>
                       </div>
                       <button
-                        id="toggle-budget-national"
+                        id="toggle-budget-checked"
                         type="button"
                         role="switch"
-                        aria-checked={flyBudget.useNationalExecutive && wallet.amexHiltonSurpass}
-                        disabled={!wallet.amexHiltonSurpass}
-                        className={`switch-btn ${
-                          flyBudget.useNationalExecutive && wallet.amexHiltonSurpass ? 'on' : ''
-                        }`}
+                        aria-checked={flyBudget.includeCheckedBags}
+                        className={`switch-btn ${flyBudget.includeCheckedBags ? 'on' : ''}`}
                         onClick={() =>
-                          onUpdateFlyBudget({
-                            useNationalExecutive: !flyBudget.useNationalExecutive,
-                          })
+                          onUpdateFlyBudget({ includeCheckedBags: !flyBudget.includeCheckedBags })
                         }
                       >
                         <span className="switch-thumb" />
                       </button>
                     </div>
-                    <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-rental-rate">
-                          Rental / Nt
+
+                    {flyBudget.includeCheckedBags && !budgetCol.checkedBagWaiverLabel ? (
+                      <div className="ledger-row">
+                        <label className="ledger-row-label" htmlFor="input-budget-checked">
+                          <span>Checked Bag (RT / Person)</span>
                         </label>
                         <NumericInput
-                          id="input-budget-rental-rate"
-                          value={flyBudget.dailyRentalRate}
+                          id="input-budget-checked"
+                          className="inline-num"
+                          value={
+                            flyBudget.useCarrierDefaultBags
+                              ? AIRLINE_FEE_PROFILES[flyBudget.carrierId]
+                                  .firstCheckedBagFeeRoundTripUsd
+                              : flyBudget.roundTripCheckedBagFeePerPerson
+                          }
                           prefix="$"
-                          onChange={(val) => onUpdateFlyBudget({ dailyRentalRate: val })}
+                          onChange={(val) =>
+                            onUpdateFlyBudget({
+                              useCarrierDefaultBags: false,
+                              roundTripCheckedBagFeePerPerson: val,
+                            })
+                          }
                         />
                       </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-rental-tax">
-                          Taxes/Fees
-                        </label>
-                        <NumericInput
-                          id="input-budget-rental-tax"
-                          value={flyBudget.rentalTaxesFees}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyBudget({ rentalTaxesFees: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-rental-fuel">
-                          Fuel (6x)
-                        </label>
-                        <NumericInput
-                          id="input-budget-rental-fuel"
-                          value={flyBudget.rentalFuelUsd}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyBudget({ rentalFuelUsd: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-dest-parking">
-                          Hotel Parking / Nt
-                        </label>
-                        <NumericInput
-                          id="input-budget-dest-parking"
-                          value={flyBudget.destHotelDailyParking}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyBudget({ destHotelDailyParking: val })}
-                        />
-                      </div>
+                    ) : null}
+
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="input-budget-seat">
+                        <span>Seat Selection (RT / Person)</span>
+                      </label>
+                      <NumericInput
+                        id="input-budget-seat"
+                        className="inline-num"
+                        value={
+                          flyBudget.includeSeatSelection
+                            ? flyBudget.useCarrierDefaultBags
+                              ? AIRLINE_FEE_PROFILES[flyBudget.carrierId]
+                                  .basicSeatSelectionFeeRoundTripUsd
+                              : flyBudget.roundTripSeatFeePerPerson
+                            : 0
+                        }
+                        prefix="$"
+                        onChange={(val) =>
+                          onUpdateFlyBudget({
+                            includeSeatSelection: val > 0,
+                            useCarrierDefaultBags: false,
+                            roundTripSeatFeePerPerson: val,
+                          })
+                        }
+                      />
+                    </div>
+
+                    {renderSharedGroundControls()}
+
+                    <div style={{ paddingTop: '0.65rem' }}>
+                      <button
+                        type="button"
+                        className="disclosure-btn"
+                        onClick={() => setShowBudgetTime((prev) => !prev)}
+                      >
+                        {showBudgetTime
+                          ? '- Hide travel time inputs'
+                          : `+ Edit travel time (${formatHours(budgetCol.totalTravelHours)})`}
+                      </button>
+
+                      {showBudgetTime ? (
+                        <div className="grid-2" style={{ gap: '0.65rem', marginTop: '0.55rem' }}>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-budget-buffer-hrs">
+                              Airport Buffer (RT)
+                            </label>
+                            <NumericInput
+                              id="input-budget-buffer-hrs"
+                              value={flyBudget.airportBufferHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyBudget({ airportBufferHoursRT: val })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-budget-flight-hrs">
+                              Air Time (RT)
+                            </label>
+                            <NumericInput
+                              id="input-budget-flight-hrs"
+                              value={flyBudget.flightHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyBudget({ flightHoursRT: val })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-budget-layover-hrs">
+                              Layovers (RT)
+                            </label>
+                            <NumericInput
+                              id="input-budget-layover-hrs"
+                              value={flyBudget.layoverHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyBudget({ layoverHoursRT: val })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-budget-ground-hrs">
+                              Ground Transfer (RT)
+                            </label>
+                            <NumericInput
+                              id="input-budget-ground-hrs"
+                              value={flyBudget.groundTransferHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyBudget({ groundTransferHoursRT: val })}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </>
-                )}
-
-                <div style={{ paddingTop: '0.65rem' }}>
-                  <button
-                    type="button"
-                    className="disclosure-btn"
-                    onClick={() => setShowBudgetTime((prev) => !prev)}
-                  >
-                    {showBudgetTime
-                      ? '- Hide travel time inputs'
-                      : `+ Edit travel time (${formatHours(budgetCol.totalTravelHours)})`}
-                  </button>
-
-                  {showBudgetTime ? (
-                    <div className="grid-2" style={{ gap: '0.65rem', marginTop: '0.55rem' }}>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-buffer-hrs">
-                          Airport Buffer (RT)
-                        </label>
-                        <NumericInput
-                          id="input-budget-buffer-hrs"
-                          value={flyBudget.airportBufferHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyBudget({ airportBufferHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-flight-hrs">
-                          Air Time (RT)
-                        </label>
-                        <NumericInput
-                          id="input-budget-flight-hrs"
-                          value={flyBudget.flightHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyBudget({ flightHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-layover-hrs">
-                          Layovers (RT)
-                        </label>
-                        <NumericInput
-                          id="input-budget-layover-hrs"
-                          value={flyBudget.layoverHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyBudget({ layoverHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-budget-ground-hrs">
-                          Ground Transfer (RT)
-                        </label>
-                        <NumericInput
-                          id="input-budget-ground-hrs"
-                          value={flyBudget.groundTransferHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyBudget({ groundTransferHoursRT: val })}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              </>
-            ) : (
-              <>
-                {renderLiveItineraryPicker(
-                  'standard',
-                  flightsData?.standardItineraries ?? [],
-                  flyStandard.selectedItineraryId,
-                )}
-
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="select-standard-carrier">
-                    <span>Legacy / Main Cabin Carrier</span>
-                    <span className="ledger-row-sub">
-                      {AIRLINE_FEE_PROFILES[flyStandard.carrierId].sourceNote}
-                    </span>
-                  </label>
-                  <select
-                    id="select-standard-carrier"
-                    className="select-control"
-                    style={{ width: 'auto', minWidth: '175px' }}
-                    value={flyStandard.carrierId}
-                    onChange={(e) =>
-                      onUpdateFlyStandard({ carrierId: e.target.value as CarrierId })
-                    }
-                  >
-                    {STANDARD_CARRIER_ORDER.map((id) => (
-                      <option key={id} value={id}>
-                        {AIRLINE_FEE_PROFILES[id].name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="input-standard-fare">
-                    <span>Main Cabin RT / Person ({flyStandard.fareSource === 'live_serpapi' ? 'Live' : 'Manual'})</span>
-                    <span className="ledger-row-sub">
-                      {trip.travelers} {trip.travelers === 1 ? 'adult' : 'adults'} total:{' '}
-                      {formatUsd(trip.travelers * flyStandard.roundTripFarePerPerson)}
-                    </span>
-                  </label>
-                  <NumericInput
-                    id="input-standard-fare"
-                    className="inline-num"
-                    value={flyStandard.roundTripFarePerPerson}
-                    prefix="$"
-                    onChange={(val) =>
-                      onUpdateFlyStandard({
-                        roundTripFarePerPerson: val,
-                        fareSource: 'manual',
-                      })
-                    }
-                  />
-                </div>
-
-                <div className="ledger-row">
-                  <span className="ledger-row-label">Carry-On &amp; Standard Seat</span>
-                  <span className="ledger-row-val text-savings">$0 Included</span>
-                </div>
-
-                <div className="toggle-row">
-                  <div className="toggle-label-group">
-                    <span className="toggle-title">Add 1st Checked Bag</span>
-                    <span className="toggle-desc">
-                      {standardCol.checkedBagWaiverLabel ? (
-                        <strong className="text-savings">
-                          {standardCol.checkedBagWaiverLabel} (traveler + companion)
-                        </strong>
-                      ) : flyStandard.includeCheckedBags ? (
-                        `Charged at carrier tariff (${formatUsd(standardCol.ancillaryFeesUsd)} total)`
-                      ) : (
-                        'Carry-on only ($0 checked bag fee)'
-                      )}
-                    </span>
-                  </div>
-                  <button
-                    id="toggle-standard-checked"
-                    type="button"
-                    role="switch"
-                    aria-checked={flyStandard.includeCheckedBags}
-                    className={`switch-btn ${flyStandard.includeCheckedBags ? 'on' : ''}`}
-                    onClick={() =>
-                      onUpdateFlyStandard({ includeCheckedBags: !flyStandard.includeCheckedBags })
-                    }
-                  >
-                    <span className="switch-thumb" />
-                  </button>
-                </div>
-
-                {flyStandard.includeCheckedBags && !standardCol.checkedBagWaiverLabel ? (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-standard-checked">
-                      <span>Checked Bag (RT / Person)</span>
-                    </label>
-                    <NumericInput
-                      id="input-standard-checked"
-                      className="inline-num"
-                      value={
-                        flyStandard.useCarrierDefaultBags
-                          ? AIRLINE_FEE_PROFILES[flyStandard.carrierId].firstCheckedBagFeeRoundTripUsd
-                          : flyStandard.roundTripCheckedBagFeePerPerson
-                      }
-                      prefix="$"
-                      onChange={(val) =>
-                        onUpdateFlyStandard({
-                          useCarrierDefaultBags: false,
-                          roundTripCheckedBagFeePerPerson: val,
-                        })
-                      }
-                    />
-                  </div>
-                ) : null}
-
-                <div className="ledger-row">
-                  <label className="ledger-row-label" htmlFor="input-standard-seat-upgrade">
-                    <span>Seat Upgrade (RT / Person)</span>
-                  </label>
-                  <NumericInput
-                    id="input-standard-seat-upgrade"
-                    className="inline-num"
-                    value={flyStandard.preferredSeatUpgradePerPerson}
-                    prefix="$"
-                    onChange={(val) =>
-                      onUpdateFlyStandard({ preferredSeatUpgradePerPerson: val })
-                    }
-                  />
-                </div>
-
-                <div className="ledger-group-label">Airport Access &amp; Destination Ground</div>
-
-                <div className="ledger-row">
-                  <span className="ledger-row-label">Home Access ({originIata || 'Airport'})</span>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardHomeMode === 'parking' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ homeAccessMode: 'parking' })}
-                    >
-                      Parking
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardHomeMode === 'dropoff' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ homeAccessMode: 'dropoff' })}
-                    >
-                      Drop-Off ($0)
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardHomeMode === 'rideshare' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ homeAccessMode: 'rideshare' })}
-                    >
-                      Rideshare
-                    </button>
-                  </div>
-                </div>
-
-                {effectiveStandardHomeMode === 'dropoff' ? (
-                  <div className="ledger-row">
-                    <span className="ledger-row-label">
-                      <span>Home Airport Drop-Off</span>
-                      <span className="ledger-row-sub">Family or friend drop-off &amp; pickup</span>
-                    </span>
-                    <span className="ledger-row-val text-savings">$0.00</span>
-                  </div>
-                ) : effectiveStandardHomeMode === 'parking' ? (
-                  <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
-                    <div className="field">
-                      <label className="field-label" htmlFor="input-standard-park-days">
-                        Parking Days
-                      </label>
-                      <NumericInput
-                        id="input-standard-park-days"
-                        value={flyStandard.airportParkingDays}
-                        decimals={0}
-                        suffix="d"
-                        onChange={(val) => onUpdateFlyStandard({ airportParkingDays: val })}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label" htmlFor="input-standard-park-rate">
-                        Daily Rate
-                      </label>
-                      <NumericInput
-                        id="input-standard-park-rate"
-                        value={flyStandard.airportDailyParkingRate}
-                        prefix="$"
-                        onChange={(val) => onUpdateFlyStandard({ airportDailyParkingRate: val })}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-standard-home-rideshare">
-                      <span>Home Rideshare (RT)</span>
-                    </label>
-                    <NumericInput
-                      id="input-standard-home-rideshare"
-                      className="inline-num"
-                      value={flyStandard.homeAirportRideshareRT}
-                      prefix="$"
-                      onChange={(val) => onUpdateFlyStandard({ homeAirportRideshareRT: val })}
-                    />
-                  </div>
-                )}
-
-                <div className="ledger-row">
-                  <span className="ledger-row-label">Destination ({destIata || 'Ground'})</span>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardDestMode === 'family_pickup' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ destGroundMode: 'family_pickup' })}
-                    >
-                      Family Pickup ($0)
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardDestMode === 'rental' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ destGroundMode: 'rental' })}
-                    >
-                      Rental Car
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn ${effectiveStandardDestMode === 'rideshare' ? 'active' : ''}`}
-                      onClick={() => onUpdateFlyStandard({ destGroundMode: 'rideshare' })}
-                    >
-                      Rideshare
-                    </button>
-                  </div>
-                </div>
-
-                {effectiveStandardDestMode === 'family_pickup' ? (
-                  <div className="ledger-row">
-                    <span className="ledger-row-label">
-                      <span>Family Pickup / Borrow Car</span>
-                      <span className="ledger-row-sub">No rental car or rideshare needed</span>
-                    </span>
-                    <span className="ledger-row-val text-savings">$0.00</span>
-                  </div>
-                ) : effectiveStandardDestMode === 'rideshare' ? (
-                  <div className="ledger-row">
-                    <label className="ledger-row-label" htmlFor="input-standard-dest-rideshare">
-                      <span>Destination Rideshare</span>
-                    </label>
-                    <NumericInput
-                      id="input-standard-dest-rideshare"
-                      className="inline-num"
-                      value={flyStandard.destRideshareTotal}
-                      prefix="$"
-                      onChange={(val) => onUpdateFlyStandard({ destRideshareTotal: val })}
-                    />
-                  </div>
                 ) : (
                   <>
+                    {renderLiveItineraryPicker(
+                      'standard',
+                      flightsData?.standardItineraries ?? [],
+                      flyStandard.selectedItineraryId,
+                    )}
+
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="select-standard-carrier">
+                        <span>Legacy / Main Cabin Carrier</span>
+                        <span className="ledger-row-sub">
+                          {AIRLINE_FEE_PROFILES[flyStandard.carrierId].sourceNote}
+                        </span>
+                      </label>
+                      <select
+                        id="select-standard-carrier"
+                        className="select-control"
+                        style={{ width: 'auto', minWidth: '175px' }}
+                        value={flyStandard.carrierId}
+                        onChange={(e) =>
+                          onUpdateFlyStandard({ carrierId: e.target.value as CarrierId })
+                        }
+                      >
+                        {STANDARD_CARRIER_ORDER.map((id) => (
+                          <option key={id} value={id}>
+                            {AIRLINE_FEE_PROFILES[id].name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="input-standard-fare">
+                        <span>
+                          Main Cabin RT / Person (
+                          {flyStandard.fareSource === 'live_serpapi' ? 'Live' : 'Manual'})
+                        </span>
+                        <span className="ledger-row-sub">
+                          {trip.travelers} {trip.travelers === 1 ? 'adult' : 'adults'} total:{' '}
+                          {formatUsd(trip.travelers * flyStandard.roundTripFarePerPerson)}
+                        </span>
+                      </label>
+                      <NumericInput
+                        id="input-standard-fare"
+                        className="inline-num"
+                        value={flyStandard.roundTripFarePerPerson}
+                        prefix="$"
+                        onChange={(val) =>
+                          onUpdateFlyStandard({
+                            roundTripFarePerPerson: val,
+                            fareSource: 'manual',
+                          })
+                        }
+                      />
+                    </div>
+
+                    <div className="ledger-row">
+                      <span className="ledger-row-label">Carry-On &amp; Standard Seat</span>
+                      <span className="ledger-row-val text-savings">$0 Included</span>
+                    </div>
+
                     <div className="toggle-row">
                       <div className="toggle-label-group">
-                        <span className="toggle-title">National Emerald Executive (-12%)</span>
+                        <span className="toggle-title">Add 1st Checked Bag</span>
                         <span className="toggle-desc">
-                          {wallet.amexHiltonSurpass
-                            ? `Surpass perk saves ${formatUsd(standardCol.nationalExecutiveSavingsUsd)}`
-                            : 'Enable Amex Surpass in Setup wallet'}
+                          {standardCol.checkedBagWaiverLabel ? (
+                            <strong className="text-savings">
+                              {standardCol.checkedBagWaiverLabel} (traveler + companion)
+                            </strong>
+                          ) : flyStandard.includeCheckedBags ? (
+                            `Charged at carrier tariff (${formatUsd(standardCol.ancillaryFeesUsd)} total)`
+                          ) : (
+                            'Carry-on only ($0 checked bag fee)'
+                          )}
                         </span>
                       </div>
                       <button
-                        id="toggle-standard-national"
+                        id="toggle-standard-checked"
                         type="button"
                         role="switch"
-                        aria-checked={flyStandard.useNationalExecutive && wallet.amexHiltonSurpass}
-                        disabled={!wallet.amexHiltonSurpass}
-                        className={`switch-btn ${
-                          flyStandard.useNationalExecutive && wallet.amexHiltonSurpass ? 'on' : ''
-                        }`}
+                        aria-checked={flyStandard.includeCheckedBags}
+                        className={`switch-btn ${flyStandard.includeCheckedBags ? 'on' : ''}`}
                         onClick={() =>
                           onUpdateFlyStandard({
-                            useNationalExecutive: !flyStandard.useNationalExecutive,
+                            includeCheckedBags: !flyStandard.includeCheckedBags,
                           })
                         }
                       >
                         <span className="switch-thumb" />
                       </button>
                     </div>
-                    <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-rental-rate">
-                          Rental / Nt
+
+                    {flyStandard.includeCheckedBags && !standardCol.checkedBagWaiverLabel ? (
+                      <div className="ledger-row">
+                        <label className="ledger-row-label" htmlFor="input-standard-checked">
+                          <span>Checked Bag (RT / Person)</span>
                         </label>
                         <NumericInput
-                          id="input-standard-rental-rate"
-                          value={flyStandard.dailyRentalRate}
+                          id="input-standard-checked"
+                          className="inline-num"
+                          value={
+                            flyStandard.useCarrierDefaultBags
+                              ? AIRLINE_FEE_PROFILES[flyStandard.carrierId]
+                                  .firstCheckedBagFeeRoundTripUsd
+                              : flyStandard.roundTripCheckedBagFeePerPerson
+                          }
                           prefix="$"
-                          onChange={(val) => onUpdateFlyStandard({ dailyRentalRate: val })}
+                          onChange={(val) =>
+                            onUpdateFlyStandard({
+                              useCarrierDefaultBags: false,
+                              roundTripCheckedBagFeePerPerson: val,
+                            })
+                          }
                         />
                       </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-rental-tax">
-                          Taxes/Fees
-                        </label>
-                        <NumericInput
-                          id="input-standard-rental-tax"
-                          value={flyStandard.rentalTaxesFees}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyStandard({ rentalTaxesFees: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-rental-fuel">
-                          Fuel (6x)
-                        </label>
-                        <NumericInput
-                          id="input-standard-rental-fuel"
-                          value={flyStandard.rentalFuelUsd}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyStandard({ rentalFuelUsd: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-dest-parking">
-                          Hotel Parking / Nt
-                        </label>
-                        <NumericInput
-                          id="input-standard-dest-parking"
-                          value={flyStandard.destHotelDailyParking}
-                          prefix="$"
-                          onChange={(val) => onUpdateFlyStandard({ destHotelDailyParking: val })}
-                        />
-                      </div>
+                    ) : null}
+
+                    <div className="ledger-row">
+                      <label className="ledger-row-label" htmlFor="input-standard-seat-upgrade">
+                        <span>Seat Upgrade (RT / Person)</span>
+                      </label>
+                      <NumericInput
+                        id="input-standard-seat-upgrade"
+                        className="inline-num"
+                        value={flyStandard.preferredSeatUpgradePerPerson}
+                        prefix="$"
+                        onChange={(val) =>
+                          onUpdateFlyStandard({ preferredSeatUpgradePerPerson: val })
+                        }
+                      />
+                    </div>
+
+                    {renderSharedGroundControls()}
+
+                    <div style={{ paddingTop: '0.65rem' }}>
+                      <button
+                        type="button"
+                        className="disclosure-btn"
+                        onClick={() => setShowStandardTime((prev) => !prev)}
+                      >
+                        {showStandardTime
+                          ? '- Hide travel time inputs'
+                          : `+ Edit travel time (${formatHours(standardCol.totalTravelHours)})`}
+                      </button>
+
+                      {showStandardTime ? (
+                        <div className="grid-2" style={{ gap: '0.65rem', marginTop: '0.55rem' }}>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-standard-buffer-hrs">
+                              Airport Buffer (RT)
+                            </label>
+                            <NumericInput
+                              id="input-standard-buffer-hrs"
+                              value={flyStandard.airportBufferHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) =>
+                                onUpdateFlyStandard({ airportBufferHoursRT: val })
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-standard-flight-hrs">
+                              Air Time (RT)
+                            </label>
+                            <NumericInput
+                              id="input-standard-flight-hrs"
+                              value={flyStandard.flightHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyStandard({ flightHoursRT: val })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-standard-conn-hrs">
+                              Connections (RT)
+                            </label>
+                            <NumericInput
+                              id="input-standard-conn-hrs"
+                              value={flyStandard.connectionHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) => onUpdateFlyStandard({ connectionHoursRT: val })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label" htmlFor="input-standard-ground-hrs">
+                              Ground Transfer (RT)
+                            </label>
+                            <NumericInput
+                              id="input-standard-ground-hrs"
+                              value={flyStandard.groundTransferHoursRT}
+                              decimals={1}
+                              suffix="hrs"
+                              onChange={(val) =>
+                                onUpdateFlyStandard({ groundTransferHoursRT: val })
+                              }
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </>
                 )}
-
-                <div style={{ paddingTop: '0.65rem' }}>
-                  <button
-                    type="button"
-                    className="disclosure-btn"
-                    onClick={() => setShowStandardTime((prev) => !prev)}
-                  >
-                    {showStandardTime
-                      ? '- Hide travel time inputs'
-                      : `+ Edit travel time (${formatHours(standardCol.totalTravelHours)})`}
-                  </button>
-
-                  {showStandardTime ? (
-                    <div className="grid-2" style={{ gap: '0.65rem', marginTop: '0.55rem' }}>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-buffer-hrs">
-                          Airport Buffer (RT)
-                        </label>
-                        <NumericInput
-                          id="input-standard-buffer-hrs"
-                          value={flyStandard.airportBufferHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyStandard({ airportBufferHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-flight-hrs">
-                          Air Time (RT)
-                        </label>
-                        <NumericInput
-                          id="input-standard-flight-hrs"
-                          value={flyStandard.flightHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyStandard({ flightHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-conn-hrs">
-                          Connections (RT)
-                        </label>
-                        <NumericInput
-                          id="input-standard-conn-hrs"
-                          value={flyStandard.connectionHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyStandard({ connectionHoursRT: val })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label className="field-label" htmlFor="input-standard-ground-hrs">
-                          Ground Transfer (RT)
-                        </label>
-                        <NumericInput
-                          id="input-standard-ground-hrs"
-                          value={flyStandard.groundTransferHoursRT}
-                          decimals={1}
-                          suffix="hrs"
-                          onChange={(val) => onUpdateFlyStandard({ groundTransferHoursRT: val })}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
               </>
             )}
           </div>
 
-          <div className="detail-ledger-col">
-            {renderLedgerReconciliation(activeCol)}
-          </div>
+          <div className="detail-ledger-col">{renderLedgerReconciliation(activeCol)}</div>
         </div>
       </section>
 

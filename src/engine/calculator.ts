@@ -11,12 +11,10 @@ import {
 import { resolveCarrierBagAndSeatFees } from '../data/airlineFees';
 import type {
   AirportAccessMode,
-  AirportParkingMode,
   BookingMode,
   BreakEvenAnalysis,
   ColumnBreakdownLine,
   DestGroundMode,
-  DestinationTransportMode,
   HiltonTierId,
   HiltonTierRule,
   HotelEvaluationSummary,
@@ -31,6 +29,7 @@ import type {
   TravelModeId,
   TravelModeResult,
 } from '../types/optimizer';
+import { formatFlightSlotScheduleLine } from '../utils/flightItinerary';
 import { formatCpp, formatPoints, formatUsd } from '../utils/formatters';
 import {
   DEFAULT_MAX_DURATION_MINUTES,
@@ -579,27 +578,6 @@ interface FlightGroundCalculation {
   cardSpendUsd: number;
 }
 
-function resolveEffectiveHomeAccessMode(
-  tripMode: AirportParkingMode | undefined,
-  colMode: AirportAccessMode,
-): AirportAccessMode {
-  if (colMode === 'parking' && tripMode === 'dropoff') {
-    return 'dropoff';
-  }
-  return colMode;
-}
-
-function resolveEffectiveDestGroundMode(
-  tripMode: DestinationTransportMode | undefined,
-  colMode: DestGroundMode,
-): DestGroundMode {
-  if (colMode === 'family_pickup') {
-    if (tripMode === 'rental_car') return 'rental';
-    if (tripMode === 'rideshare') return 'rideshare';
-  }
-  return colMode;
-}
-
 function calculateFlightGroundAndAccess(params: {
   nights: number;
   homeAccessMode: AirportAccessMode;
@@ -769,21 +747,28 @@ function finalizeStrictAccounting(params: {
 } {
   const { transportSubtotalUsd, transportPointsEarned, activeStay, pointValuationUsd } = params;
 
+  // Cash Out-of-Pocket strictly sums Transport + Hotel Cash (after Surpass hotel statement credit) + amortized fee.
+  // MyWay F&B dining perk is strictly a lodging offset in Effective Trip Cost and NEVER reduces Transport cash.
   const grossCashOutOfPocketUsd =
     transportSubtotalUsd + activeStay.grossHotelCashUsd + activeStay.amortizedCardFeeUsd;
-  const afterSurpassCashUsd = Math.max(
+  const postCreditCashOutOfPocketUsd = Math.max(
     0,
     grossCashOutOfPocketUsd - activeStay.surpassCreditAppliedUsd,
   );
-  const fnbCashOffsetAppliedUsd = Math.min(afterSurpassCashUsd, activeStay.fnbCreditValueUsd);
-  const postCreditCashOutOfPocketUsd = Math.max(0, afterSurpassCashUsd - fnbCashOffsetAppliedUsd);
+  const fnbCashOffsetAppliedUsd = 0;
 
   const totalPointsEarned = transportPointsEarned + activeStay.totalHotelPointsEarned;
   const totalPointsEarnedValueUsd = totalPointsEarned * pointValuationUsd;
 
-  // Strictly: Net Effective Cost = Post-Credit Cash - Earned Points Value (never adding time-value dollars)
-  // Guaranteeing: Net Effective Cost <= Post-Credit Cash <= Gross Cash Out-of-Pocket
-  const netEffectiveCostUsd = postCreditCashOutOfPocketUsd - totalPointsEarnedValueUsd;
+  // Effective Trip Cost reconciles strictly with Step 3's hotel valuation math:
+  // = (Transport - Transport Points Earned) + activeStay.netEffectiveHotelCostUsd
+  // = Cash Out-of-Pocket + Points Redeemed Value - Total Points Earned Value - MyWay F&B Dining Perk
+  // Time value is NEVER added into dollar totals.
+  const netEffectiveCostUsd =
+    postCreditCashOutOfPocketUsd +
+    activeStay.pointsRedeemedValueUsd -
+    totalPointsEarnedValueUsd -
+    activeStay.fnbCreditValueUsd;
 
   return {
     grossCashOutOfPocketUsd,
@@ -1001,7 +986,7 @@ function buildFlyBudgetColumn(
   hotel: HotelEvaluationSummary,
   driveResult: TravelModeResult,
 ): TravelModeResult {
-  const { trip, assumptions, flyBudget, hilton, wallet } = state;
+  const { trip, assumptions, flyGround, flyBudget, hilton, wallet } = state;
   const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
   const travelers = enforceTravelerCount(trip.travelers);
   const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
@@ -1044,23 +1029,17 @@ function buildFlyBudgetColumn(
 
   const ground = calculateFlightGroundAndAccess({
     nights,
-    homeAccessMode: resolveEffectiveHomeAccessMode(
-      trip.airportParkingMode,
-      flyBudget.homeAccessMode,
-    ),
-    airportParkingDays: flyBudget.airportParkingDays,
-    airportDailyParkingRate: flyBudget.airportDailyParkingRate,
-    homeAirportRideshareRT: flyBudget.homeAirportRideshareRT,
-    destGroundMode: resolveEffectiveDestGroundMode(
-      trip.destinationTransport,
-      flyBudget.destGroundMode,
-    ),
-    destRideshareTotal: flyBudget.destRideshareTotal,
-    dailyRentalRate: flyBudget.dailyRentalRate,
-    useNationalExecutive: flyBudget.useNationalExecutive && hasSurpassCard,
-    rentalTaxesFees: flyBudget.rentalTaxesFees,
-    rentalFuelUsd: flyBudget.rentalFuelUsd,
-    destHotelDailyParking: flyBudget.destHotelDailyParking,
+    homeAccessMode: flyGround.homeAccessMode,
+    airportParkingDays: flyGround.airportParkingDays,
+    airportDailyParkingRate: flyGround.airportDailyParkingRate,
+    homeAirportRideshareRT: flyGround.homeAirportRideshareRT,
+    destGroundMode: flyGround.destGroundMode,
+    destRideshareTotal: flyGround.destRideshareTotal,
+    dailyRentalRate: flyGround.dailyRentalRate,
+    useNationalExecutive: flyGround.useNationalExecutive && hasSurpassCard,
+    rentalTaxesFees: flyGround.rentalTaxesFees,
+    rentalFuelUsd: flyGround.rentalFuelUsd,
+    destHotelDailyParking: flyGround.destHotelDailyParking,
     useSurpassCard,
   });
 
@@ -1132,9 +1111,24 @@ function buildFlyBudgetColumn(
     pointValuationUsd,
   });
 
+  const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
+  const stopsPart = flyBudget.stopsLabel || 'ULCC / Basic';
+  const activeMaxStops = normalizeMaxStops(trip.maxStops);
+  const capCheck = evaluateFlightSlotCap(flyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
+  const isUnpricedFlight =
+    !capCheck.violated && clampNonNegative(flyBudget.roundTripFarePerPerson) <= 0;
+  const itineraryScheduleLine =
+    capCheck.violated || isUnpricedFlight
+      ? null
+      : formatFlightSlotScheduleLine(flyBudget, trip.originAirportIata, trip.destAirportIata);
+  const budgetSlotNotice =
+    capCheck.violated || isUnpricedFlight
+      ? null
+      : resolveBudgetSlotNotice(flyBudget, state.flyStandard, activeMaxStops);
+
   const hoursSavedVsDrive = driveResult.totalTravelHours - totalTravelHours;
   const costPerHourSavedVsDrive =
-    hoursSavedVsDrive > 0
+    !isUnpricedFlight && !capCheck.violated && hoursSavedVsDrive > 0
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
@@ -1145,25 +1139,23 @@ function buildFlyBudgetColumn(
       hotelSurpassChargeUsd
     : 0;
 
-  const carrierDisplay = flyBudget.carrierLabel || resolvedFees.profile.name;
-  const stopsPart = flyBudget.stopsLabel || 'ULCC / Basic';
-  const activeMaxStops = normalizeMaxStops(trip.maxStops);
-  const capCheck = evaluateFlightSlotCap(flyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
-  const budgetSlotNotice = capCheck.violated
-    ? null
-    : resolveBudgetSlotNotice(flyBudget, state.flyStandard, activeMaxStops);
-
   return {
     mode: 'fly_budget',
     label: 'Fly Budget',
     subtitle:
-      capCheck.reason || budgetSlotNotice || `${carrierDisplay} · Explicit Ancillaries`,
-    carrierSummaryLabel: capCheck.reason ?? `${carrierDisplay} · ${stopsPart}`,
+      capCheck.reason ||
+      (isUnpricedFlight ? 'Enter airfare or refresh' : budgetSlotNotice) ||
+      `${carrierDisplay} · Explicit Ancillaries`,
+    carrierSummaryLabel:
+      capCheck.reason ??
+      (isUnpricedFlight ? 'Enter airfare or refresh' : `${carrierDisplay} · ${stopsPart}`),
     fareProvenanceLabel: capCheck.violated
       ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
-      : flyBudget.fareSource === 'live_serpapi'
+      : flyBudget.fareSource === 'live_serpapi' && !isUnpricedFlight
         ? 'LIVE · GOOGLE FLIGHTS'
         : 'MANUAL · ENTER LIVE FARE',
+    isUnpricedFlight,
+    itineraryScheduleLine,
     noMatchingFlightsLabel: capCheck.reason,
     budgetSlotNotice,
     checkedBagWaiverLabel: capCheck.violated ? null : resolvedFees.checkedBagWaiverLabel,
@@ -1200,7 +1192,7 @@ function buildFlyStandardColumn(
   hotel: HotelEvaluationSummary,
   driveResult: TravelModeResult,
 ): TravelModeResult {
-  const { trip, assumptions, flyStandard, hilton, wallet } = state;
+  const { trip, assumptions, flyGround, flyStandard, hilton, wallet } = state;
   const nights = Math.max(1, Math.round(clampNonNegative(trip.nights)));
   const travelers = enforceTravelerCount(trip.travelers);
   const pointValuationUsd = clampNonNegative(assumptions.pointValuationUsd);
@@ -1238,23 +1230,17 @@ function buildFlyStandardColumn(
 
   const ground = calculateFlightGroundAndAccess({
     nights,
-    homeAccessMode: resolveEffectiveHomeAccessMode(
-      trip.airportParkingMode,
-      flyStandard.homeAccessMode,
-    ),
-    airportParkingDays: flyStandard.airportParkingDays,
-    airportDailyParkingRate: flyStandard.airportDailyParkingRate,
-    homeAirportRideshareRT: flyStandard.homeAirportRideshareRT,
-    destGroundMode: resolveEffectiveDestGroundMode(
-      trip.destinationTransport,
-      flyStandard.destGroundMode,
-    ),
-    destRideshareTotal: flyStandard.destRideshareTotal,
-    dailyRentalRate: flyStandard.dailyRentalRate,
-    useNationalExecutive: flyStandard.useNationalExecutive && hasSurpassCard,
-    rentalTaxesFees: flyStandard.rentalTaxesFees,
-    rentalFuelUsd: flyStandard.rentalFuelUsd,
-    destHotelDailyParking: flyStandard.destHotelDailyParking,
+    homeAccessMode: flyGround.homeAccessMode,
+    airportParkingDays: flyGround.airportParkingDays,
+    airportDailyParkingRate: flyGround.airportDailyParkingRate,
+    homeAirportRideshareRT: flyGround.homeAirportRideshareRT,
+    destGroundMode: flyGround.destGroundMode,
+    destRideshareTotal: flyGround.destRideshareTotal,
+    dailyRentalRate: flyGround.dailyRentalRate,
+    useNationalExecutive: flyGround.useNationalExecutive && hasSurpassCard,
+    rentalTaxesFees: flyGround.rentalTaxesFees,
+    rentalFuelUsd: flyGround.rentalFuelUsd,
+    destHotelDailyParking: flyGround.destHotelDailyParking,
     useSurpassCard,
   });
 
@@ -1322,9 +1308,20 @@ function buildFlyStandardColumn(
     pointValuationUsd,
   });
 
+  const carrierDisplay = flyStandard.carrierLabel || resolvedFees.profile.name;
+  const stopsPart = flyStandard.stopsLabel || 'Main Cabin';
+  const activeMaxStops = normalizeMaxStops(trip.maxStops);
+  const capCheck = evaluateFlightSlotCap(flyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
+  const isUnpricedFlight =
+    !capCheck.violated && clampNonNegative(flyStandard.roundTripFarePerPerson) <= 0;
+  const itineraryScheduleLine =
+    capCheck.violated || isUnpricedFlight
+      ? null
+      : formatFlightSlotScheduleLine(flyStandard, trip.originAirportIata, trip.destAirportIata);
+
   const hoursSavedVsDrive = driveResult.totalTravelHours - totalTravelHours;
   const costPerHourSavedVsDrive =
-    hoursSavedVsDrive > 0
+    !isUnpricedFlight && !capCheck.violated && hoursSavedVsDrive > 0
       ? (accounting.netEffectiveCostUsd - driveResult.netEffectiveCostUsd) / hoursSavedVsDrive
       : null;
 
@@ -1335,21 +1332,22 @@ function buildFlyStandardColumn(
       hotelSurpassChargeUsd
     : 0;
 
-  const carrierDisplay = flyStandard.carrierLabel || resolvedFees.profile.name;
-  const stopsPart = flyStandard.stopsLabel || 'Main Cabin';
-  const activeMaxStops = normalizeMaxStops(trip.maxStops);
-  const capCheck = evaluateFlightSlotCap(flyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES);
-
   return {
     mode: 'fly_standard',
     label: 'Fly Standard',
-    subtitle: capCheck.reason || `${carrierDisplay} · Main Cabin`,
-    carrierSummaryLabel: capCheck.reason ?? `${carrierDisplay} · ${stopsPart}`,
+    subtitle:
+      capCheck.reason ||
+      (isUnpricedFlight ? 'Enter airfare or refresh' : `${carrierDisplay} · Main Cabin`),
+    carrierSummaryLabel:
+      capCheck.reason ??
+      (isUnpricedFlight ? 'Enter airfare or refresh' : `${carrierDisplay} · ${stopsPart}`),
     fareProvenanceLabel: capCheck.violated
       ? `${formatMaxStopsLabel(activeMaxStops).toUpperCase()} CAP`
-      : flyStandard.fareSource === 'live_serpapi'
+      : flyStandard.fareSource === 'live_serpapi' && !isUnpricedFlight
         ? 'LIVE · GOOGLE FLIGHTS'
         : 'MANUAL · ENTER LIVE FARE',
+    isUnpricedFlight,
+    itineraryScheduleLine,
     noMatchingFlightsLabel: capCheck.reason,
     budgetSlotNotice: null,
     checkedBagWaiverLabel: capCheck.violated ? null : resolvedFees.checkedBagWaiverLabel,
@@ -1667,7 +1665,15 @@ export function calculateOptimizerResults(state: OptimizerState): OptimizerResul
     fly_standard: flyStandard,
   };
 
-  const activeSpendColumn = state.chosenMode ? columns[state.chosenMode] : drive;
+  const rawChosen = state.chosenMode as string | null;
+  const activeSpendColumn =
+    rawChosen === 'fly'
+      ? columns[state.flightFareTier === 'budget' ? 'fly_budget' : 'fly_standard']
+      : rawChosen === 'fly_budget'
+        ? flyBudget
+        : rawChosen === 'fly_standard'
+          ? flyStandard
+          : drive;
   const tiersAndMilestones = calculateTierAndMilestoneProgress(
     state,
     hotel,

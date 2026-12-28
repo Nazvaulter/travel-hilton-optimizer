@@ -28,7 +28,7 @@ import type {
   SerpQuotaExceededPayload,
   SerpQuotaStatusResponse,
   TabId,
-  TravelModeId,
+  TopLevelTravelMode,
 } from './types/optimizer';
 import { correlateCityToNearbyAirports } from './utils/airportPairRanker';
 import {
@@ -52,7 +52,7 @@ const Tab4DecisionSummary = lazy(() =>
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('compare');
-  const [activeCompareModeTab, setActiveCompareModeTab] = useState<TravelModeId>('drive');
+  const [activeCompareModeTab, setActiveCompareModeTab] = useState<TopLevelTravelMode>('drive');
   const [flightsData, setFlightsData] = useState<FlightsApiResponse | null>(null);
   const [nonstopByKey, setNonstopByKey] = useState<Record<string, FlightsApiResponse>>({});
   const [nonstopSearching, setNonstopSearching] = useState(false);
@@ -138,11 +138,14 @@ export function App() {
     state,
     setChosenMode,
     selectChosenMode,
+    setFlightFareTier,
     updateWallet,
     updateTrip,
     swapRoute,
     updateAssumptions,
     updateDrive,
+    updateFlyGround,
+    clearLiveFlightSlots,
     updateFlyBudget,
     updateFlyStandard,
     applyLiveFlightItinerary,
@@ -672,13 +675,22 @@ export function App() {
           });
         } else if (resp.status === 'ok') {
           setCheckedEmptyPairs((prev) => (prev.includes(emptyKey) ? prev : [...prev, emptyKey]));
+          const activeOrig = (stateRef.current.trip.originAirportIata ?? '').trim().toUpperCase();
+          const activeDest = (stateRef.current.trip.destAirportIata ?? '').trim().toUpperCase();
+          if (
+            originIata.trim().toUpperCase() === activeOrig &&
+            destIata.trim().toUpperCase() === activeDest
+          ) {
+            clearLiveFlightSlots();
+            setFlightsData(resp);
+          }
         }
         void syncQuotaReadout(false);
       } finally {
         setCheckingPairKeys((prev) => prev.filter((k) => k !== pairKey));
       }
     },
-    [recordQuotaExceeded, syncQuotaReadout],
+    [recordQuotaExceeded, syncQuotaReadout, clearLiveFlightSlots],
   );
 
   const combinedPairItineraries = useMemo(() => {
@@ -802,8 +814,8 @@ export function App() {
   }, [rawResults, effectiveFlightsSelection, maxStops, state.flyBudget.fareSource, state.flyStandard.fareSource]);
 
   const flightSelection = useMemo(
-    () => resolveFlightTierSelection(results, state.chosenMode),
-    [results, state.chosenMode],
+    () => resolveFlightTierSelection(results, state.chosenMode, state.flightFareTier),
+    [results, state.chosenMode, state.flightFareTier],
   );
 
   const activeCheckedEmptyPairs = useMemo(() => {
@@ -898,6 +910,14 @@ export function App() {
       }
       skipNextPairSyncRef.current = `${params.startDate}|${params.endDate}`;
 
+      updateTrip({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        nights: params.nights,
+        originAirportIata: targetDep || undefined,
+        destAirportIata: targetArr || undefined,
+      });
+
       if (params.cachedFlightsResponse?.status === 'ok') {
         if (params.cachedFlightsResponse.stops === 1 && targetPairKey) {
           setNonstopByKey((prev) => ({
@@ -917,14 +937,6 @@ export function App() {
             : 'standard';
         applyLiveFlightItinerary(bucket, params.bestItinerary);
       }
-
-      updateTrip({
-        startDate: params.startDate,
-        endDate: params.endDate,
-        nights: params.nights,
-        originAirportIata: targetDep || undefined,
-        destAirportIata: targetArr || undefined,
-      });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -1037,6 +1049,13 @@ export function App() {
             setFlightsData((prev) => (prev?.status === 'ok' ? prev : flightsRes));
           } else {
             setFlightsData(flightsRes);
+            const hasAny =
+              (flightsRes.allItineraries?.length ?? 0) > 0 ||
+              flightsRes.budgetItineraries.length > 0 ||
+              flightsRes.standardItineraries.length > 0;
+            if (flightsRes.status === 'ok' && !hasAny) {
+              clearLiveFlightSlots();
+            }
           }
         }
 
@@ -1115,6 +1134,7 @@ export function App() {
               onUpdateWallet={updateWallet}
               onUpdateAssumptions={updateAssumptions}
               onUpdateDrive={updateDrive}
+              onUpdateFlyGround={updateFlyGround}
               onUpdateFlyBudget={updateFlyBudget}
               onUpdateFlyStandard={updateFlyStandard}
               onUpdateHilton={updateHilton}
@@ -1139,12 +1159,15 @@ export function App() {
               activeModeTab={activeCompareModeTab}
               onSelectModeTab={setActiveCompareModeTab}
               onChooseMode={setChosenMode}
+              onSelectFlightFareTier={setFlightFareTier}
               onSwitchToStandard={() => {
-                selectChosenMode('fly_standard');
-                setActiveCompareModeTab('fly_standard');
+                setFlightFareTier('standard');
+                selectChosenMode('fly');
+                setActiveCompareModeTab('fly');
               }}
               onUpdateTrip={updateTrip}
               onUpdateDrive={updateDrive}
+              onUpdateFlyGround={updateFlyGround}
               onUpdateFlyBudget={updateFlyBudget}
               onUpdateFlyStandard={updateFlyStandard}
               onApplyFlightItinerary={applyLiveFlightItinerary}

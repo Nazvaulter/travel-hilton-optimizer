@@ -166,7 +166,7 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
 
     expect(takeaways2.comparedFlightMode).toBe('fly_standard');
     expect(takeaways2.timeTradeoffMainLine).toMatch(
-      /^Flying Standard costs \$\d[\d,]* more RT net \(\+\$\d[\d,]*\/person\) to save 16h 00m each \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr per person \(\$\d+\/hr combined\)\.$/,
+      /^Flying \(Standard\) costs \$\d[\d,]* more RT effective \(\+\$\d[\d,]*\/person\) to save 16h 00m each \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr per person \(\$\d+\/hr combined\)\.$/,
     );
     expect(takeaways2.timeTradeoffGutCheckLine).toContain(
       'Quick gut check: Would you pay $',
@@ -174,8 +174,8 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
     expect(takeaways2.timeTradeoffGutCheckLine).toContain(
       '2026 U.S. DOT intercity benchmark is ~$28/hr per person.)',
     );
-    expect(takeaways2.totalTripCostText).toContain('/person net');
-    expect(takeaways2.totalTripCostText).toContain('After bags and seats');
+    expect(takeaways2.totalTripCostText).toContain('/person');
+    expect(takeaways2.totalTripCostText).toContain('after bags/seats');
 
     // Copy Summary aligns with the updated 3-block text
     const summaryText = buildTextSummary(state2, res2);
@@ -194,7 +194,7 @@ describe('Dynamic Future Default Dates & Plain-English Time Context', () => {
     const takeaways1 = buildAnalyticalTakeaways(state1, res1);
 
     expect(takeaways1.timeTradeoffMainLine).toMatch(
-      /^Flying Standard costs \$\d[\d,]* more RT net to save 16h 00m RT \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr\.$/,
+      /^Flying \(Standard\) costs \$\d[\d,]* more RT effective to save 16h 00m RT \(26h 00m vs\. 10h 00m RT\) — \$\d+\/hr\.$/,
     );
     expect(takeaways1.timeTradeoffMainLine).not.toContain('/person');
     expect(takeaways1.timeTradeoffMainLine).not.toContain('combined');

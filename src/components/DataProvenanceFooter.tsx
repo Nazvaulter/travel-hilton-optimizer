@@ -47,10 +47,23 @@ export function DataProvenanceFooter({
           ? rawGasLabel
           : 'Est. gas price';
 
+  const activeFlightSlot =
+    state.flightFareTier === 'budget' ? state.flyBudget : state.flyStandard;
+  const activeSlotHasLiveFare =
+    activeFlightSlot.fareSource === 'live_serpapi' &&
+    activeFlightSlot.roundTripFarePerPerson > 0;
+  const flightsDataMatchesActivePair =
+    flightsData?.status === 'ok' &&
+    flightsData.departureId === state.trip.originAirportIata &&
+    flightsData.arrivalId === state.trip.destAirportIata &&
+    ((flightsData.allItineraries?.length ?? 0) > 0 ||
+      flightsData.budgetItineraries.length > 0 ||
+      flightsData.standardItineraries.length > 0);
+
   const flightsTag =
-    flightsData?.status === 'ok'
-      ? `${flightsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (SERPAPI · ${flightsData.departureId}–${flightsData.arrivalId})`
-      : state.flyBudget.fareSource === 'live_serpapi' || state.flyStandard.fareSource === 'live_serpapi'
+    activeSlotHasLiveFare && flightsDataMatchesActivePair
+      ? `${flightsData!.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (SERPAPI · ${flightsData!.departureId}–${flightsData!.arrivalId})`
+      : activeSlotHasLiveFare
         ? 'LIVE · GOOGLE FLIGHTS'
         : 'MANUAL · ENTER LIVE FARE';
 
@@ -180,8 +193,8 @@ export function DataProvenanceFooter({
             {lastRefreshedAt ? (
               <div className="field-hint tabular-nums" style={{ marginTop: '0.85rem' }}>
                 Last updated: {new Date(lastRefreshedAt).toLocaleString()}
-                {flightsData?.status === 'ok'
-                  ? flightsData.cached
+                {activeSlotHasLiveFare && flightsDataMatchesActivePair
+                  ? flightsData?.cached
                     ? ' (flight quote served from 6h cache)'
                     : ' (live flight quote)'
                   : ''}

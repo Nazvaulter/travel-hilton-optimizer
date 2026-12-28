@@ -72,10 +72,22 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
       configure(state);
       const res = calculateOptimizerResults(state);
       for (const col of res.columnOrder) {
-        expect(col.netEffectiveCostUsd).toBeLessThanOrEqual(col.postCreditCashOutOfPocketUsd + 1e-9);
+        // Post-Credit Cash Out-of-Pocket <= Gross Cash Out-of-Pocket (Surpass hotel credit only; never F&B subtracted from Transport)
         expect(col.postCreditCashOutOfPocketUsd).toBeLessThanOrEqual(
           col.grossCashOutOfPocketUsd + 1e-9,
         );
+        // Effective Trip Cost strictly reconciles with Transport effective + Step 3 activeStay.netEffectiveHotelCostUsd
+        expect(col.netEffectiveCostUsd).toBeCloseTo(
+          col.transportSubtotalUsd -
+            col.transportPointsValueUsd +
+            res.hotel.activeStay.netEffectiveHotelCostUsd,
+          6,
+        );
+        if (col.pointsRedeemedValueUsd === 0) {
+          expect(col.netEffectiveCostUsd).toBeLessThanOrEqual(
+            col.postCreditCashOutOfPocketUsd + 1e-9,
+          );
+        }
       }
 
       // Turning time-value on/off must not alter Net Effective Cost by even a cent
@@ -295,8 +307,8 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     state.trip.travelers = 1;
     state.trip.roundTripMiles = 1400;
     state.flyBudget.roundTripFarePerPerson = 0;
-    state.flyBudget.destGroundMode = 'rideshare';
-    state.flyBudget.destRideshareTotal = 80;
+    state.flyGround.destGroundMode = 'rideshare';
+    state.flyGround.destRideshareTotal = 80;
 
     const initial = calculateOptimizerResults(state);
     const breakEven = initial.breakEven.flyBudgetMaxRoundTripFarePerPerson!;
@@ -324,7 +336,8 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     state.hilton.dailyFnbValuePerPerson = 10; // $80 total MyWay F&B credit
     state.hilton.unusedQuarterlyCreditsCount = 1; // $50 Amex statement credit
     state.hilton.airfarePaymentCard = 'aa_card';
-    state.chosenMode = 'fly_standard';
+    state.chosenMode = 'fly';
+    state.flightFareTier = 'standard';
     state.flyStandard.carrierId = 'american';
     state.flyStandard.roundTripFarePerPerson = 300; // $600 airfare
     state.flyStandard.includeCheckedBags = true; // waived via AA card

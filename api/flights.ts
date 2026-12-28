@@ -45,6 +45,7 @@ interface SerpApiFlightOption {
   price?: number;
   type?: string;
   extensions?: string[];
+  departure_token?: string;
 }
 
 interface SerpApiFlightsRawResponse {
@@ -101,6 +102,16 @@ function parseSerpApiFlightOption(
     legs[legs.length - 1]?.arrival_airport?.id?.trim().toUpperCase() ||
     (fallbackArrivalId.includes(',') ? undefined : fallbackArrivalId);
 
+  const outboundDepartureTime = legs[0]?.departure_airport?.time?.trim() || undefined;
+  const outboundArrivalTime =
+    legs[legs.length - 1]?.arrival_airport?.time?.trim() || undefined;
+
+  const layoverAirportIds = (option.layovers ?? [])
+    .map((layover) => layover.id?.trim().toUpperCase())
+    .filter((id): id is string => Boolean(id && /^[A-Z]{3}$/.test(id)));
+
+  const departureToken = option.departure_token?.trim() || undefined;
+
   const stops = Math.max(0, legs.length - 1);
   const stopsLabel = stops === 0 ? 'Nonstop' : `${stops} ${stops === 1 ? 'stop' : 'stops'}`;
 
@@ -141,6 +152,12 @@ function parseSerpApiFlightOption(
     flightNumbers,
     departureAirportId,
     arrivalAirportId,
+    departureAirportIata: departureAirportId,
+    arrivalAirportIata: arrivalAirportId,
+    outboundDepartureTime,
+    outboundArrivalTime,
+    layoverAirportIds: layoverAirportIds.length > 0 ? layoverAirportIds : undefined,
+    departureToken,
     stops,
     stopsLabel,
     oneWayDurationMinutes,

@@ -665,4 +665,90 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(g2.cached).toBe(true);
     expect(g2.pricePerGallon).toBe(Number((3.18 * 1.22).toFixed(2)));
   });
+
+  it('extracts outboundDepartureTime, outboundArrivalTime, departureAirportIata, arrivalAirportIata, layoverAirportIds, and departureToken from /api/flights with 0 extra SerpApi credits', async () => {
+    let fetchCount = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('serpapi.com/account.json')) {
+        return new Response(
+          JSON.stringify({ this_month_usage: 1, searches_per_month: 250, plan_renewal_date: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      fetchCount += 1;
+      return new Response(
+        JSON.stringify({
+          best_flights: [
+            {
+              price: 520,
+              total_duration: 130,
+              departure_token: 'tok_nonstop_123',
+              flights: [
+                {
+                  airline: 'American',
+                  flight_number: 'AA 1234',
+                  duration: 130,
+                  departure_airport: { id: 'PHL', time: '2026-10-12 08:15' },
+                  arrival_airport: { id: 'SAV', time: '2026-10-12 10:25' },
+                },
+              ],
+            },
+            {
+              price: 490,
+              total_duration: 245,
+              departure_token: 'tok_clt_456',
+              flights: [
+                {
+                  airline: 'American',
+                  flight_number: 'AA 201',
+                  duration: 100,
+                  departure_airport: { id: 'PHL', time: '2026-10-12 07:30' },
+                  arrival_airport: { id: 'CLT', time: '2026-10-12 09:10' },
+                },
+                {
+                  airline: 'American',
+                  flight_number: 'AA 809',
+                  duration: 75,
+                  departure_airport: { id: 'CLT', time: '2026-10-12 10:20' },
+                  arrival_airport: { id: 'SAV', time: '2026-10-12 11:35' },
+                },
+              ],
+              layovers: [{ duration: 70, id: 'CLT', name: 'Charlotte Douglas' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await queryFlightsProxy({
+      departureId: 'PHL',
+      arrivalId: 'SAV',
+      outboundDate: '2026-10-12',
+      returnDate: '2026-10-16',
+      adults: 2,
+      apiKey: 'test-key',
+      fetchImpl: mockFetch,
+      nowMs: 10_000_000,
+    });
+
+    expect(fetchCount).toBe(1);
+    const all = res.allItineraries ?? [];
+    const nonstopIt = all.find((i) => i.stops === 0);
+    expect(nonstopIt).toBeDefined();
+    expect(nonstopIt?.outboundDepartureTime).toBe('2026-10-12 08:15');
+    expect(nonstopIt?.outboundArrivalTime).toBe('2026-10-12 10:25');
+    expect(nonstopIt?.departureAirportIata).toBe('PHL');
+    expect(nonstopIt?.arrivalAirportIata).toBe('SAV');
+    expect(nonstopIt?.layoverAirportIds).toBeUndefined();
+    expect(nonstopIt?.departureToken).toBe('tok_nonstop_123');
+
+    const oneStopIt = all.find((i) => i.stops === 1);
+    expect(oneStopIt).toBeDefined();
+    expect(oneStopIt?.outboundDepartureTime).toBe('2026-10-12 07:30');
+    expect(oneStopIt?.outboundArrivalTime).toBe('2026-10-12 11:35');
+    expect(oneStopIt?.layoverAirportIds).toEqual(['CLT']);
+    expect(oneStopIt?.departureToken).toBe('tok_clt_456');
+  });
 });

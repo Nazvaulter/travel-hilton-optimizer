@@ -218,7 +218,10 @@ export function Tab3HiltonEngine({
     }
   };
   const hasSurpassActive = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
-  const spendBasisColumn = results.columns[chosenMode ?? 'drive'];
+  const spendBasisColumn =
+    chosenMode === 'fly'
+      ? results.columns[state.flightFareTier === 'budget' ? 'fly_budget' : 'fly_standard']
+      : results.columns.drive;
   const airfarePaymentCard = hilton.airfarePaymentCard ?? 'aa_card';
   const activeAirfareChargesUsd =
     spendBasisColumn.mode === 'drive'
