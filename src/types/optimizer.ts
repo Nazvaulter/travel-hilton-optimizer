@@ -4,9 +4,9 @@ export type TabId = 'setup' | 'compare' | 'hilton' | 'summary';
 
 export type LodgingMode = 'hotel' | 'family';
 
-export type DestinationTransportMode = 'family_pickup' | 'rental_car' | 'rideshare';
+export type TopLevelTravelMode = 'drive' | 'fly';
 
-export type AirportParkingMode = 'park' | 'dropoff';
+export type FlightFareTier = 'standard' | 'budget';
 
 export type HiltonTierId =
   | 'member'
@@ -101,8 +101,6 @@ export interface TripBasics {
   endDate: string;
   quartersSpanned: 1 | 2;
   lodgingMode: LodgingMode;
-  destinationTransport: DestinationTransportMode;
-  airportParkingMode: AirportParkingMode;
   originLat?: number;
   originLng?: number;
   originState?: string;
@@ -146,6 +144,20 @@ export interface DriveInputs {
   restStopHoursRT: number;
 }
 
+export interface FlyGroundInputs {
+  homeAccessMode: AirportAccessMode;
+  airportParkingDays: number;
+  airportDailyParkingRate: number;
+  homeAirportRideshareRT: number;
+  destGroundMode: DestGroundMode;
+  destRideshareTotal: number;
+  dailyRentalRate: number;
+  useNationalExecutive: boolean;
+  rentalTaxesFees: number;
+  rentalFuelUsd: number;
+  destHotelDailyParking: number;
+}
+
 export interface FlyBudgetInputs {
   carrierId: CarrierId;
   carrierLabel?: string;
@@ -153,6 +165,12 @@ export interface FlyBudgetInputs {
   stopsLabel?: string;
   stopsCount?: number | null;
   oneWayDurationMinutes?: number | null;
+  outboundDepartureTime?: string;
+  outboundArrivalTime?: string;
+  departureAirportIata?: string;
+  arrivalAirportIata?: string;
+  layoverAirportIds?: string[];
+  departureToken?: string;
   slotNotice?: string | null;
   isOneStopFallback?: boolean;
   fareSource: FareSource;
@@ -166,17 +184,6 @@ export interface FlyBudgetInputs {
   roundTripCarryOnFeePerPerson: number;
   roundTripCheckedBagFeePerPerson: number;
   roundTripSeatFeePerPerson: number;
-  homeAccessMode: AirportAccessMode;
-  airportParkingDays: number;
-  airportDailyParkingRate: number;
-  homeAirportRideshareRT: number;
-  destGroundMode: DestGroundMode;
-  destRideshareTotal: number;
-  dailyRentalRate: number;
-  useNationalExecutive: boolean;
-  rentalTaxesFees: number;
-  rentalFuelUsd: number;
-  destHotelDailyParking: number;
   airportBufferHoursRT: number;
   flightHoursRT: number;
   layoverHoursRT: number;
@@ -190,6 +197,12 @@ export interface FlyStandardInputs {
   stopsLabel?: string;
   stopsCount?: number | null;
   oneWayDurationMinutes?: number | null;
+  outboundDepartureTime?: string;
+  outboundArrivalTime?: string;
+  departureAirportIata?: string;
+  arrivalAirportIata?: string;
+  layoverAirportIds?: string[];
+  departureToken?: string;
   slotNotice?: string | null;
   isOneStopFallback?: boolean;
   fareSource: FareSource;
@@ -200,17 +213,6 @@ export interface FlyStandardInputs {
   includeCheckedBags: boolean;
   roundTripCheckedBagFeePerPerson: number;
   preferredSeatUpgradePerPerson: number;
-  homeAccessMode: AirportAccessMode;
-  airportParkingDays: number;
-  airportDailyParkingRate: number;
-  homeAirportRideshareRT: number;
-  destGroundMode: DestGroundMode;
-  destRideshareTotal: number;
-  dailyRentalRate: number;
-  useNationalExecutive: boolean;
-  rentalTaxesFees: number;
-  rentalFuelUsd: number;
-  destHotelDailyParking: number;
   airportBufferHoursRT: number;
   flightHoursRT: number;
   connectionHoursRT: number;
@@ -261,11 +263,13 @@ export interface YtdStatusInputs {
 
 export interface OptimizerState {
   version: 2;
-  chosenMode: TravelModeId | null;
+  chosenMode: TopLevelTravelMode | null;
+  flightFareTier: FlightFareTier;
   wallet: TravelerCardWallet;
   trip: TripBasics;
   assumptions: GlobalAssumptions;
   drive: DriveInputs;
+  flyGround: FlyGroundInputs;
   flyBudget: FlyBudgetInputs;
   flyStandard: FlyStandardInputs;
   hilton: HiltonStayInputs;
@@ -280,6 +284,12 @@ export interface LiveFlightItinerary {
   flightNumbers: string[];
   departureAirportId?: string;
   arrivalAirportId?: string;
+  departureAirportIata?: string;
+  arrivalAirportIata?: string;
+  outboundDepartureTime?: string;
+  outboundArrivalTime?: string;
+  layoverAirportIds?: string[];
+  departureToken?: string;
   stops: number;
   stopsLabel: string;
   oneWayDurationMinutes: number;
@@ -624,6 +634,8 @@ export interface TravelModeResult {
   subtitle: string;
   carrierSummaryLabel: string;
   fareProvenanceLabel: string;
+  isUnpricedFlight?: boolean;
+  itineraryScheduleLine?: string | null;
   noMatchingFlightsLabel?: string | null;
   budgetSlotNotice?: string | null;
   checkedBagWaiverLabel: string | null;

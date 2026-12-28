@@ -84,21 +84,24 @@ describe('Flight Tier Default Selection, budgetMoreExpensive Flag & One-Time Def
 
   it('migrates legacy 0.50c/pt and <=1 stop defaults once while preserving saved route, cards, hotel, and future overrides', () => {
     const storage = createMemoryStorage();
-    const legacySaved = createDefaultOptimizerState();
-    legacySaved.trip.origin = 'Bristol Township, PA';
-    legacySaved.trip.destination = 'Bluffton, SC';
-    legacySaved.trip.originAirportIata = 'PHL';
-    legacySaved.trip.destAirportIata = 'SAV';
-    legacySaved.trip.roundTripMiles = 1453;
-    legacySaved.trip.maxStops = 1; // legacy <=1 stop default
-    legacySaved.assumptions.pointValuationUsd = 0.005; // legacy 0.50c/pt default
-    legacySaved.assumptions.pointsValuationPreset = 'saver';
-    legacySaved.wallet.unitedAirlinesCard = false;
-    legacySaved.hilton.selectedPropertyName = 'Hilton Garden Inn Hilton Head';
-    legacySaved.hilton.nightlyCashRate = 215;
-    legacySaved.hilton.pointsPerNight = 48000;
-    legacySaved.hilton.bookingMode = 'points';
-    legacySaved.chosenMode = 'fly_standard';
+    const legacySaved: Record<string, unknown> = {
+      ...createDefaultOptimizerState(),
+      chosenMode: 'fly_standard',
+    };
+    const typedLegacy = legacySaved as unknown as ReturnType<typeof createDefaultOptimizerState>;
+    typedLegacy.trip.origin = 'Bristol Township, PA';
+    typedLegacy.trip.destination = 'Bluffton, SC';
+    typedLegacy.trip.originAirportIata = 'PHL';
+    typedLegacy.trip.destAirportIata = 'SAV';
+    typedLegacy.trip.roundTripMiles = 1453;
+    typedLegacy.trip.maxStops = 1; // legacy <=1 stop default
+    typedLegacy.assumptions.pointValuationUsd = 0.005; // legacy 0.50c/pt default
+    typedLegacy.assumptions.pointsValuationPreset = 'saver';
+    typedLegacy.wallet.unitedAirlinesCard = false;
+    typedLegacy.hilton.selectedPropertyName = 'Hilton Garden Inn Hilton Head';
+    typedLegacy.hilton.nightlyCashRate = 215;
+    typedLegacy.hilton.pointsPerNight = 48000;
+    typedLegacy.hilton.bookingMode = 'points';
 
     storage.setItem('hilton_travel_optimizer_2026_v2', JSON.stringify(legacySaved));
 
@@ -120,7 +123,8 @@ describe('Flight Tier Default Selection, budgetMoreExpensive Flag & One-Time Def
     expect(migrated.hilton.nightlyCashRate).toBe(215);
     expect(migrated.hilton.pointsPerNight).toBe(48000);
     expect(migrated.hilton.bookingMode).toBe('points');
-    expect(migrated.chosenMode).toBe('fly_standard');
+    expect(migrated.chosenMode).toBe('fly');
+    expect(migrated.flightFareTier).toBe('standard');
 
     // 2) User explicitly switches BACK to Saver (0.50c/pt) and <=1 stop -> next reload preserves overrides
     const explicitOverride = structuredClone(migrated);

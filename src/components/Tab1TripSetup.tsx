@@ -19,12 +19,13 @@ import {
   reverseGeocodeCoordinates,
 } from '../services/locationRouteService';
 import type {
-  AirportParkingMode,
-  DestinationTransportMode,
+  AirportAccessMode,
+  DestGroundMode,
   DriveInputs,
   FlexibleFlightScanResult,
   FlightsApiResponse,
   FlyBudgetInputs,
+  FlyGroundInputs,
   FlyStandardInputs,
   FuelGrade,
   GlobalAssumptions,
@@ -105,6 +106,7 @@ interface Tab1TripSetupProps {
   onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
+  onUpdateFlyGround: (patch: Partial<FlyGroundInputs>) => void;
   onUpdateFlyBudget: (patch: Partial<FlyBudgetInputs>) => void;
   onUpdateFlyStandard: (patch: Partial<FlyStandardInputs>) => void;
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
@@ -143,6 +145,7 @@ export function Tab1TripSetup({
   onUpdateWallet,
   onUpdateAssumptions,
   onUpdateDrive,
+  onUpdateFlyGround,
   onUpdateFlyBudget,
   onUpdateFlyStandard,
   onUpdateHilton,
@@ -172,7 +175,7 @@ export function Tab1TripSetup({
     };
   }, []);
 
-  const { trip, assumptions, wallet, drive, flyStandard, hilton } = state;
+  const { trip, assumptions, wallet, drive, flyGround, flyStandard, hilton } = state;
   const maxStops = normalizeMaxStops(trip.maxStops);
   const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const fuelGrade: FuelGrade = assumptions.fuelGrade ?? 'regular';
@@ -1081,7 +1084,7 @@ export function Tab1TripSetup({
             />
           </Suspense>
 
-          {/* Fly-Only At-Destination Ground Transport & Home Airport Parking */}
+          {/* Fly-Only At-Destination Ground Transport & Home Airport Access (Shared Fly Ground State) */}
           <div className="field" style={{ gridColumn: '1 / -1' }}>
             <div className="paper-panel setup-ground-panel">
               <div className="grid-2" style={{ gap: '1.1rem 1.5rem' }}>
@@ -1089,69 +1092,66 @@ export function Tab1TripSetup({
                   <span className="field-label">
                     <span>Getting Around at Destination (Fly)</span>
                     <span className="field-hint tabular-nums">
-                      {trip.destinationTransport === 'family_pickup'
+                      {flyGround.destGroundMode === 'family_pickup'
                         ? '$0'
-                        : trip.destinationTransport === 'rental_car'
-                          ? `${formatUsd(flyStandard.dailyRentalRate, 0)}/day × ${trip.nights}n`
-                          : `${formatUsd(flyStandard.destRideshareTotal, 0)} RT`}
+                        : flyGround.destGroundMode === 'rental'
+                          ? `${formatUsd(flyGround.dailyRentalRate, 0)}/day × ${trip.nights}n`
+                          : `${formatUsd(flyGround.destRideshareTotal, 0)} RT`}
                     </span>
                   </span>
                   <div className="segmented" role="group" aria-label="Destination ground transport">
                     {(
                       [
                         { id: 'family_pickup', label: 'Family Pickup / Borrow Car — $0' },
-                        { id: 'rental_car', label: 'Rental Car' },
+                        { id: 'rental', label: 'Rental Car' },
                         { id: 'rideshare', label: 'Rideshare' },
-                      ] as Array<{ id: DestinationTransportMode; label: string }>
+                      ] as Array<{ id: DestGroundMode; label: string }>
                     ).map((opt) => (
                       <button
                         key={opt.id}
                         id={`btn-dest-transport-${opt.id}`}
                         type="button"
-                        className={`seg-btn ${trip.destinationTransport === opt.id ? 'active' : ''}`}
-                        onClick={() => onUpdateTrip({ destinationTransport: opt.id })}
+                        className={`seg-btn ${flyGround.destGroundMode === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateFlyGround({ destGroundMode: opt.id })}
                       >
                         {opt.label}
                       </button>
                     ))}
                   </div>
-                  {trip.destinationTransport === 'rental_car' ? (
+                  {flyGround.destGroundMode === 'rental' ? (
                     <div className="setup-inline-rate">
                       <label className="field-label" htmlFor="input-setup-rental-rate">
                         <span>Rental Car Daily Rate</span>
                         <span className="field-hint tabular-nums">
-                          {formatUsd(flyStandard.dailyRentalRate * trip.nights, 0)} base ({trip.nights}{' '}
+                          {formatUsd(flyGround.dailyRentalRate * trip.nights, 0)} base ({trip.nights}{' '}
                           {trip.nights === 1 ? 'night' : 'nights'})
                         </span>
                       </label>
                       <NumericInput
                         id="input-setup-rental-rate"
-                        value={flyStandard.dailyRentalRate}
+                        value={flyGround.dailyRentalRate}
                         min={0}
                         prefix="$"
                         suffix="/day"
-                        onChange={(val) => {
-                          onUpdateFlyBudget({ dailyRentalRate: val });
-                          onUpdateFlyStandard({ dailyRentalRate: val });
-                        }}
+                        onChange={(val) => onUpdateFlyGround({ dailyRentalRate: val })}
                       />
+                      <span className="field-hint">
+                        incl. est. taxes, fuel &amp; Surpass -12% discount
+                      </span>
                     </div>
                   ) : null}
-                  {trip.destinationTransport === 'rideshare' ? (
+                  {flyGround.destGroundMode === 'rideshare' ? (
                     <div className="setup-inline-rate">
                       <label className="field-label" htmlFor="input-setup-rideshare-rt">
                         <span>Destination Rideshare / Taxi (Round-Trip)</span>
                       </label>
                       <NumericInput
                         id="input-setup-rideshare-rt"
-                        value={flyStandard.destRideshareTotal}
+                        value={flyGround.destRideshareTotal}
                         min={0}
                         prefix="$"
                         suffix="RT"
-                        onChange={(val) => {
-                          onUpdateFlyBudget({ destRideshareTotal: val });
-                          onUpdateFlyStandard({ destRideshareTotal: val });
-                        }}
+                        onChange={(val) => onUpdateFlyGround({ destRideshareTotal: val })}
                       />
                     </div>
                   ) : null}
@@ -1159,49 +1159,64 @@ export function Tab1TripSetup({
 
                 <div className="field">
                   <span className="field-label">
-                    <span>Home Airport Parking (Fly)</span>
+                    <span>Home Airport Access (Fly)</span>
                     <span className="field-hint tabular-nums">
-                      {trip.airportParkingMode === 'dropoff'
+                      {flyGround.homeAccessMode === 'dropoff'
                         ? '$0'
-                        : `${flyStandard.airportParkingDays}d × ${formatUsd(flyStandard.airportDailyParkingRate, 0)} = ${formatUsd(flyStandard.airportParkingDays * flyStandard.airportDailyParkingRate, 0)}`}
+                        : flyGround.homeAccessMode === 'parking'
+                          ? `${flyGround.airportParkingDays}d × ${formatUsd(flyGround.airportDailyParkingRate, 0)} = ${formatUsd(flyGround.airportParkingDays * flyGround.airportDailyParkingRate, 0)}`
+                          : `${formatUsd(flyGround.homeAirportRideshareRT, 0)} RT`}
                     </span>
                   </span>
-                  <div className="segmented" role="group" aria-label="Home airport parking">
+                  <div className="segmented" role="group" aria-label="Home airport access">
                     {(
                       [
-                        { id: 'park', label: 'Park at Airport' },
-                        { id: 'dropoff', label: 'Drop-Off — $0' },
-                      ] as Array<{ id: AirportParkingMode; label: string }>
+                        { id: 'parking', label: 'Parking' },
+                        { id: 'dropoff', label: 'Drop-Off ($0)' },
+                        { id: 'rideshare', label: 'Rideshare' },
+                      ] as Array<{ id: AirportAccessMode; label: string }>
                     ).map((opt) => (
                       <button
                         key={opt.id}
-                        id={`btn-airport-parking-${opt.id}`}
+                        id={`btn-airport-access-${opt.id}`}
                         type="button"
-                        className={`seg-btn ${trip.airportParkingMode === opt.id ? 'active' : ''}`}
-                        onClick={() => onUpdateTrip({ airportParkingMode: opt.id })}
+                        className={`seg-btn ${flyGround.homeAccessMode === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateFlyGround({ homeAccessMode: opt.id })}
                       >
                         {opt.label}
                       </button>
                     ))}
                   </div>
-                  {trip.airportParkingMode === 'park' ? (
+                  {flyGround.homeAccessMode === 'parking' ? (
                     <div className="setup-inline-rate">
                       <label className="field-label" htmlFor="input-setup-parking-rate">
                         <span>Daily Airport Parking Rate</span>
                         <span className="field-hint tabular-nums">
-                          {flyStandard.airportParkingDays} days (synced to trip dates)
+                          {flyGround.airportParkingDays} days (synced to trip dates)
                         </span>
                       </label>
                       <NumericInput
                         id="input-setup-parking-rate"
-                        value={flyStandard.airportDailyParkingRate}
+                        value={flyGround.airportDailyParkingRate}
                         min={0}
                         prefix="$"
                         suffix="/day"
-                        onChange={(val) => {
-                          onUpdateFlyBudget({ airportDailyParkingRate: val });
-                          onUpdateFlyStandard({ airportDailyParkingRate: val });
-                        }}
+                        onChange={(val) => onUpdateFlyGround({ airportDailyParkingRate: val })}
+                      />
+                    </div>
+                  ) : null}
+                  {flyGround.homeAccessMode === 'rideshare' ? (
+                    <div className="setup-inline-rate">
+                      <label className="field-label" htmlFor="input-setup-home-rideshare-rt">
+                        <span>Home Airport Rideshare (Round-Trip)</span>
+                      </label>
+                      <NumericInput
+                        id="input-setup-home-rideshare-rt"
+                        value={flyGround.homeAirportRideshareRT}
+                        min={0}
+                        prefix="$"
+                        suffix="RT"
+                        onChange={(val) => onUpdateFlyGround({ homeAirportRideshareRT: val })}
                       />
                     </div>
                   ) : null}

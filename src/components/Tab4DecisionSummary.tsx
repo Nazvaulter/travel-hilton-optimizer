@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { HILTON_POINTS_PERK_COPY } from '../constants/hilton2026';
-import { buildCsvExport, buildTextSummary } from '../state/useOptimizerState';
+import {
+  buildCsvExport,
+  buildTextSummary,
+  getActiveFlightTierLabel,
+  getActiveFlyColumn,
+  isFlightColumnPriced,
+} from '../state/useOptimizerState';
 import type {
   FlightsApiResponse,
   HotelsApiResponse,
   OptimizerResults,
   OptimizerState,
   TabId,
-  TravelModeId,
+  TopLevelTravelMode,
 } from '../types/optimizer';
+import { RETURN_FLIGHT_TIMES_FALLBACK } from '../utils/flightItinerary';
 import {
   formatCostPerHourSaved,
   formatCpp,
@@ -27,7 +34,7 @@ interface Tab4DecisionSummaryProps {
   results: OptimizerResults;
   flightsData: FlightsApiResponse | null;
   hotelsData: HotelsApiResponse | null;
-  onChooseMode: (mode: TravelModeId) => void;
+  onChooseMode: (mode: TopLevelTravelMode) => void;
   onImportJson: (jsonText: string) => { ok: boolean; message: string };
   onGoToTab: (tab: TabId) => void;
 }
@@ -79,9 +86,11 @@ export function Tab4DecisionSummary({
 
   const { hotel, breakEven, tiersAndMilestones } = results;
   const driveCol = results.columns.drive;
-  const budgetCol = results.columns.fly_budget;
-  const standardCol = results.columns.fly_standard;
-  const { chosenMode } = state;
+  const flyCol = getActiveFlyColumn(state, results);
+  const tierLabel = getActiveFlightTierLabel(state.flightFareTier);
+  const flyUnavailable = !isFlightColumnPriced(flyCol);
+  const flyUnavailableMsg = flyCol.noMatchingFlightsLabel ?? 'Enter airfare or refresh';
+  const { chosenMode, flightFareTier } = state;
 
   const originDisplay = formatPlaceDisplay(state.trip.origin) || 'Origin';
   const destinationDisplay = formatPlaceDisplay(state.trip.destination) || 'Destination';
@@ -118,10 +127,21 @@ export function Tab4DecisionSummary({
         ? 'Custom gas price'
         : 'Est. gas price';
 
+  const activeFlightSlot = flightFareTier === 'budget' ? state.flyBudget : state.flyStandard;
+  const activeSlotHasLiveFare =
+    activeFlightSlot.fareSource === 'live_serpapi' &&
+    activeFlightSlot.roundTripFarePerPerson > 0;
+  const flightsDataMatchesActivePair =
+    flightsData?.status === 'ok' &&
+    flightsData.departureId === state.trip.originAirportIata &&
+    flightsData.arrivalId === state.trip.destAirportIata;
+
   const flightsSourceShort =
-    flightsData?.status === 'ok'
-      ? 'LIVE · GOOGLE FLIGHTS'
-      : 'MANUAL · ENTER LIVE FARE';
+    activeSlotHasLiveFare && flightsDataMatchesActivePair
+      ? `${flightsData?.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS`
+      : activeSlotHasLiveFare
+        ? 'LIVE · GOOGLE FLIGHTS'
+        : 'MANUAL · ENTER LIVE FARE';
 
   const hotelSourceShort =
     hotelsData?.status === 'ok' || state.hilton.rateSource === 'live_serpapi'
@@ -129,6 +149,11 @@ export function Tab4DecisionSummary({
       : state.hilton.rateSource === 'brand_tier_estimate'
         ? 'ESTIMATED · BRAND AVG'
         : 'MANUAL RATE';
+
+  const activeBreakEvenFare =
+    flightFareTier === 'budget'
+      ? breakEven.flyBudgetMaxRoundTripFarePerPerson
+      : breakEven.flyStandardMaxRoundTripFarePerPerson;
 
   const handleCopySummary = async () => {
     const text = buildTextSummary(state, results);
@@ -163,6 +188,13 @@ export function Tab4DecisionSummary({
     e.target.value = '';
   };
 
+  const selectedModeDisplay =
+    chosenMode === 'drive'
+      ? 'Drive'
+      : chosenMode === 'fly'
+        ? `Fly (${tierLabel})`
+        : null;
+
   return (
     <div className="container-narrow editorial-stack">
       {/* Neutral NYT Brief Header */}
@@ -180,7 +212,7 @@ export function Tab4DecisionSummary({
             {isFamilyStay
               ? 'Staying with Family ($0 lodging)'
               : `${propertyDisplay} (${state.hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'})`}
-            {chosenMode ? ` · Selected: ${results.columns[chosenMode].label}` : ''}
+            {selectedModeDisplay ? ` · Selected: ${selectedModeDisplay}` : ''}
           </p>
         </div>
 
@@ -270,7 +302,19 @@ export function Tab4DecisionSummary({
         </div>
       ) : null}
 
-      {/* Plain-English 3-Point Analytical Takeaways + Collapsible "Show the math" Drawer */}
+      {/* Outbound Flight Itinerary Callout (when live schedule times exist) */}
+      {flyCol.itineraryScheduleLine ? (
+        <section
+          id="summary-outbound-itinerary"
+          className="editorial-note tabular-nums"
+          aria-label="Selected Outbound Flight Schedule"
+        >
+          <div className="itinerary-schedule-line">{flyCol.itineraryScheduleLine}</div>
+          <div className="itinerary-return-note">{RETURN_FLIGHT_TIMES_FALLBACK}</div>
+        </section>
+      ) : null}
+
+      {/* Plain-English Analytical Takeaways + Collapsible "Show the math" Drawer */}
       <section className="paper-panel">
         <span className="section-eyebrow" style={{ marginBottom: '0.6rem' }}>
           Analytical Takeaways (Neutral Tradeoff View)
@@ -321,21 +365,20 @@ export function Tab4DecisionSummary({
             <div id="summary-math-drawer" className="math-drawer tabular-nums">
               <div className="math-drawer-grid">
                 <div className="math-drawer-block">
-                  <span className="math-drawer-label">Post-Credit vs. Net Effective Accounting</span>
+                  <span className="math-drawer-label">
+                    Cash Out-of-Pocket vs. Effective Trip Cost
+                  </span>
                   <p className="math-drawer-text">
-                    Net Effective Cost = Post-Credit Cash minus earned points valued at{' '}
-                    <strong>{formatCpp(state.assumptions.pointValuationUsd)}</strong> (time value
-                    is never mixed into dollar totals). Drive: Gross{' '}
-                    {formatUsd(driveCol.grossCashOutOfPocketUsd)} → Post-Credit{' '}
-                    {formatUsd(driveCol.postCreditCashOutOfPocketUsd)} → Net{' '}
-                    {formatUsd(driveCol.netEffectiveCostUsd)}. Fly Budget:{' '}
-                    {budgetCol.noMatchingFlightsLabel
-                      ? budgetCol.noMatchingFlightsLabel
-                      : `Gross ${formatUsd(budgetCol.grossCashOutOfPocketUsd)} → Post-Credit ${formatUsd(budgetCol.postCreditCashOutOfPocketUsd)} → Net ${formatUsd(budgetCol.netEffectiveCostUsd)}`}
-                    . Fly Standard:{' '}
-                    {standardCol.noMatchingFlightsLabel
-                      ? standardCol.noMatchingFlightsLabel
-                      : `Gross ${formatUsd(standardCol.grossCashOutOfPocketUsd)} → Post-Credit ${formatUsd(standardCol.postCreditCashOutOfPocketUsd)} → Net ${formatUsd(standardCol.netEffectiveCostUsd)}`}
+                    Total Cash Out-of-Pocket = Transport + Hotel Cash after Surpass credit (MyWay
+                    F&amp;B never reduces Transport cash). Total Effective Trip Cost = Cash
+                    Out-of-Pocket + points redeemed (@{' '}
+                    <strong>{formatCpp(state.assumptions.pointValuationUsd)}</strong>) minus points
+                    earned and dining perk (time value is never mixed into dollars). Drive: Cash{' '}
+                    {formatUsd(driveCol.postCreditCashOutOfPocketUsd)} → Effective{' '}
+                    {formatUsd(driveCol.netEffectiveCostUsd)}. Fly ({tierLabel}):{' '}
+                    {flyUnavailable
+                      ? flyUnavailableMsg
+                      : `Cash ${formatUsd(flyCol.postCreditCashOutOfPocketUsd)} → Effective ${formatUsd(flyCol.netEffectiveCostUsd)}`}
                     .
                   </p>
                 </div>
@@ -366,21 +409,13 @@ export function Tab4DecisionSummary({
                     Break-Even Airfare, Airfare Card &amp; Time-Saved Rate
                   </span>
                   <p className="math-drawer-text">
-                    Break-even RT airfare to match driving net cost: Fly Budget{' '}
+                    Break-even RT airfare for Fly ({tierLabel}) to match driving effective cost:{' '}
                     <strong>
-                      {budgetCol.noMatchingFlightsLabel
+                      {flyCol.noMatchingFlightsLabel
                         ? 'N/A'
-                        : breakEven.flyBudgetMaxRoundTripFarePerPerson !== null
-                          ? `${formatUsd(breakEven.flyBudgetMaxRoundTripFarePerPerson, 0)}/person`
-                          : 'N/A (fees exceed driving)'}
-                    </strong>
-                    ; Fly Standard{' '}
-                    <strong>
-                      {standardCol.noMatchingFlightsLabel
-                        ? 'N/A'
-                        : breakEven.flyStandardMaxRoundTripFarePerPerson !== null
-                          ? `${formatUsd(breakEven.flyStandardMaxRoundTripFarePerPerson, 0)}/person`
-                          : 'N/A (ground exceeds driving)'}
+                        : activeBreakEvenFare !== null
+                          ? `${formatUsd(activeBreakEvenFare, 0)}/person`
+                          : 'N/A (fees/ground exceed driving)'}
                     </strong>
                     . Airfare billing:{' '}
                     <strong>
@@ -388,15 +423,8 @@ export function Tab4DecisionSummary({
                         ? 'Amex Surpass (3x points & counted toward spend milestones)'
                         : 'AA Card (0 Surpass points on airfare & excluded from Surpass spend)'}
                     </strong>
-                    . Cost per hour saved vs. driving (combined): Fly Budget{' '}
-                    {budgetCol.noMatchingFlightsLabel
-                      ? '—'
-                      : formatCostPerHourSaved(budgetCol.costPerHourSavedVsDrive)}
-                    ; Fly Standard{' '}
-                    {standardCol.noMatchingFlightsLabel
-                      ? '—'
-                      : formatCostPerHourSaved(standardCol.costPerHourSavedVsDrive)}
-                    .
+                    . Cost per hour saved vs. driving (combined):{' '}
+                    {flyUnavailable ? '—' : formatCostPerHourSaved(flyCol.costPerHourSavedVsDrive)}.
                   </p>
                 </div>
               </div>
@@ -405,11 +433,11 @@ export function Tab4DecisionSummary({
         </div>
       </section>
 
-      {/* Compact Time Trade-Off Card */}
+      {/* Compact 2-Row Time Trade-Off Card */}
       <section className="paper-panel" aria-label="Time Trade-Off Summary">
         <div className="time-tradeoff-head">
           <span className="section-eyebrow" style={{ marginBottom: 0 }}>
-            Time Trade-Off (vs. Lowest Net Cost)
+            Time Trade-Off (Drive vs. Fly)
           </span>
           <span className="field-hint tabular-nums">
             Benchmarked against a {state.trip.nights}-night stay ({state.trip.nights * 24} hrs)
@@ -418,46 +446,81 @@ export function Tab4DecisionSummary({
 
         <div className="time-tradeoff-list tabular-nums">
           {(() => {
-            const lowestNetCol = findLowestNetColumn(results.columnOrder);
-            return results.columnOrder.map((col) => {
-              if (col.noMatchingFlightsLabel) {
-                return (
-                  <div key={col.mode} className="time-tradeoff-row">
-                    <div className="time-tradeoff-mode">
-                      <strong>{col.label}</strong>
-                      <span className="time-tradeoff-hours">—</span>
-                    </div>
-                    <div className="time-tradeoff-desc">{col.noMatchingFlightsLabel}</div>
-                  </div>
-                );
-              }
-              const row = buildTimeTradeoffRow(col, lowestNetCol, driveCol, state.trip.nights);
-              return (
-                <div key={row.mode} className="time-tradeoff-row">
+            const pairCols = flyUnavailable ? [driveCol] : [driveCol, flyCol];
+            const lowestNetCol = findLowestNetColumn(pairCols);
+            const driveRow = buildTimeTradeoffRow(
+              driveCol,
+              lowestNetCol,
+              driveCol,
+              state.trip.nights,
+            );
+            return (
+              <>
+                <div className="time-tradeoff-row">
                   <div className="time-tradeoff-mode">
-                    <strong>{row.label}</strong>
+                    <strong>DRIVE</strong>
                     <span className="time-tradeoff-hours">
-                      {row.roundTripLabel} RT ({row.eachWayLabel}) · {row.stayShareLabel}
-                      {row.mode === 'drive' && state.drive.includeEnRouteStop
+                      {driveRow.roundTripLabel} RT ({driveRow.eachWayLabel}) ·{' '}
+                      {driveRow.stayShareLabel}
+                      {state.drive.includeEnRouteStop
                         ? ' · + 2 overnight stops (driving/rest hrs only)'
                         : ''}
                     </span>
                   </div>
                   <div
                     className={`time-tradeoff-desc ${
-                      row.isLowestNet ? 'text-savings' : ''
+                      !flyUnavailable && driveRow.isLowestNet ? 'text-savings' : ''
                     }`}
                   >
-                    {row.plainEnglishTradeoff}
+                    {flyUnavailable
+                      ? `Drive baseline (${formatUsd(driveCol.netEffectiveCostUsd)} effective)`
+                      : driveRow.plainEnglishTradeoff}
                   </div>
                 </div>
-              );
-            });
+
+                {flyUnavailable ? (
+                  <div className="time-tradeoff-row">
+                    <div className="time-tradeoff-mode">
+                      <strong>FLY ({tierLabel})</strong>
+                      <span className="time-tradeoff-hours">—</span>
+                    </div>
+                    <div className="time-tradeoff-desc">{flyUnavailableMsg}</div>
+                  </div>
+                ) : (
+                  (() => {
+                    const flyRow = buildTimeTradeoffRow(
+                      flyCol,
+                      lowestNetCol,
+                      driveCol,
+                      state.trip.nights,
+                    );
+                    return (
+                      <div className="time-tradeoff-row">
+                        <div className="time-tradeoff-mode">
+                          <strong>FLY ({tierLabel})</strong>
+                          <span className="time-tradeoff-hours">
+                            {flyRow.roundTripLabel} RT ({flyRow.eachWayLabel}) ·{' '}
+                            {flyRow.stayShareLabel}
+                          </span>
+                        </div>
+                        <div
+                          className={`time-tradeoff-desc ${
+                            flyRow.isLowestNet ? 'text-savings' : ''
+                          }`}
+                        >
+                          {flyRow.plainEnglishTradeoff}
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
+              </>
+            );
           })()}
         </div>
       </section>
 
-      {/* Clean NYT Side-by-Side Table */}
+      {/* Clean 2-Column NYT Side-by-Side Table: DRIVE | FLY */}
       <section className="sub-section">
         <div className="sub-section-head">
           <h3 className="sub-section-title">Complete Side-by-Side Comparison</h3>
@@ -471,11 +534,10 @@ export function Tab4DecisionSummary({
             <thead>
               <tr>
                 <th>Metric</th>
-                {results.columnOrder.map((col) => (
-                  <th key={col.mode} className="num">
-                    {col.label} {chosenMode === col.mode ? '(Chosen)' : ''}
-                  </th>
-                ))}
+                <th className="num">DRIVE {chosenMode === 'drive' ? '(Chosen)' : ''}</th>
+                <th className="num">
+                  FLY · {tierLabel} {chosenMode === 'fly' ? '(Chosen)' : ''}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -483,102 +545,90 @@ export function Tab4DecisionSummary({
                 <td>Carrier / Route</td>
                 <td className="num">{driveCol.carrierSummaryLabel}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel ?? budgetCol.carrierSummaryLabel}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel ?? standardCol.carrierSummaryLabel}
+                  <div>{flyUnavailable ? flyUnavailableMsg : flyCol.carrierSummaryLabel}</div>
+                  {flyCol.itineraryScheduleLine ? (
+                    <div className="matrix-itinerary-block">
+                      <div className="itinerary-schedule-line">{flyCol.itineraryScheduleLine}</div>
+                      <div className="itinerary-return-note">{RETURN_FLIGHT_TIMES_FALLBACK}</div>
+                    </div>
+                  ) : null}
                 </td>
               </tr>
               <tr>
                 <td>Base Transport (Fuel/IRS vs. Base Airfare)</td>
                 <td className="num">{formatUsd(driveCol.baseTransportUsd, 2)}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.baseTransportUsd, 2)}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.baseTransportUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.baseTransportUsd, 2)}
                 </td>
               </tr>
               <tr>
                 <td>Bags / Seats / Tolls / En-Route</td>
                 <td className="num">{formatUsd(driveCol.ancillaryFeesUsd, 2)}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel ? '—' : formatUsd(budgetCol.ancillaryFeesUsd, 2)}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.ancillaryFeesUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.ancillaryFeesUsd, 2)}
                 </td>
               </tr>
               <tr>
                 <td>Airport Access, Ground &amp; Parking</td>
                 <td className="num">{formatUsd(driveCol.groundAndParkingUsd, 2)}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(budgetCol.groundAndParkingUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.groundAndParkingUsd, 2)}
                 </td>
+              </tr>
+              <tr className="subtotal-row">
+                <td>Transport Subtotal</td>
+                <td className="num">{formatUsd(driveCol.transportSubtotalUsd, 2)}</td>
                 <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.groundAndParkingUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.transportSubtotalUsd, 2)}
                 </td>
               </tr>
               <tr>
-                <td>{isFamilyStay ? 'Lodging (Staying with Family)' : 'Hotel Gross Cash'}</td>
-                <td className="num">{formatUsd(driveCol.hotelGrossCashUsd, 2)}</td>
-                <td className="num">{formatUsd(budgetCol.hotelGrossCashUsd, 2)}</td>
-                <td className="num">{formatUsd(standardCol.hotelGrossCashUsd, 2)}</td>
+                <td>
+                  {isFamilyStay
+                    ? 'Lodging (Staying with Family)'
+                    : state.hilton.bookingMode === 'points'
+                      ? 'Lodging Cash (Award Folio after Credit)'
+                      : 'Lodging Cash (After Surpass Credit)'}
+                </td>
+                <td className="num">
+                  {formatUsd(driveCol.hotelCashAfterCreditUsd + driveCol.amortizedCardFeeUsd, 2)}
+                </td>
+                <td className="num">
+                  {flyUnavailable
+                    ? '—'
+                    : formatUsd(flyCol.hotelCashAfterCreditUsd + flyCol.amortizedCardFeeUsd, 2)}
+                </td>
               </tr>
               <tr className="subtotal-row">
-                <td>Gross Cash Out-of-Pocket</td>
-                <td className="num">{formatUsd(driveCol.grossCashOutOfPocketUsd, 2)}</td>
+                <td>Total Cash Out-of-Pocket</td>
+                <td className="num">{formatUsd(driveCol.postCreditCashOutOfPocketUsd, 2)}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(budgetCol.grossCashOutOfPocketUsd, 2)}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.grossCashOutOfPocketUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.postCreditCashOutOfPocketUsd, 2)}
                 </td>
               </tr>
-              {!isFamilyStay ? (
+              {!isFamilyStay && hotel.activeStay.totalPointsRedeemed > 0 ? (
                 <tr>
-                  <td>Surpass &amp; F&amp;B Credits Applied</td>
-                  <td className="num text-savings">
-                    -{formatUsd(driveCol.surpassCreditAppliedUsd + driveCol.fnbCashOffsetAppliedUsd, 2)}
+                  <td>
+                    Points Redeemed ({formatPoints(hotel.activeStay.totalPointsRedeemed)} @{' '}
+                    {formatCpp(state.assumptions.pointValuationUsd)})
                   </td>
-                  <td className="num text-savings">
-                    {budgetCol.noMatchingFlightsLabel
-                      ? '—'
-                      : `-${formatUsd(budgetCol.surpassCreditAppliedUsd + budgetCol.fnbCashOffsetAppliedUsd, 2)}`}
-                  </td>
-                  <td className="num text-savings">
-                    {standardCol.noMatchingFlightsLabel
-                      ? '—'
-                      : `-${formatUsd(standardCol.surpassCreditAppliedUsd + standardCol.fnbCashOffsetAppliedUsd, 2)}`}
+                  <td className="num">+{formatUsd(driveCol.pointsRedeemedValueUsd, 2)}</td>
+                  <td className="num">
+                    {flyUnavailable ? '—' : `+${formatUsd(flyCol.pointsRedeemedValueUsd, 2)}`}
                   </td>
                 </tr>
               ) : null}
-              <tr className="subtotal-row">
-                <td>Post-Credit Cash Out-of-Pocket</td>
-                <td className="num">{formatUsd(driveCol.postCreditCashOutOfPocketUsd, 2)}</td>
-                <td className="num">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(budgetCol.postCreditCashOutOfPocketUsd, 2)}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.postCreditCashOutOfPocketUsd, 2)}
-                </td>
-              </tr>
+              {!isFamilyStay && driveCol.fnbCreditValueUsd > 0 ? (
+                <tr>
+                  <td>MyWay F&amp;B / Dining Perk (Lodging Offset)</td>
+                  <td className="num text-savings">
+                    -{formatUsd(driveCol.fnbCreditValueUsd, 2)}
+                  </td>
+                  <td className="num text-savings">
+                    {flyUnavailable ? '—' : `-${formatUsd(flyCol.fnbCreditValueUsd, 2)}`}
+                  </td>
+                </tr>
+              ) : null}
               <tr>
                 <td>Redeemable Points Earned &amp; Value</td>
                 <td className="num text-champagne">
@@ -586,38 +636,21 @@ export function Tab4DecisionSummary({
                   {formatUsd(driveCol.totalPointsEarnedValueUsd, 2)})
                 </td>
                 <td className="num text-champagne">
-                  {budgetCol.noMatchingFlightsLabel ? (
+                  {flyUnavailable ? (
                     '—'
                   ) : (
                     <>
-                      {formatPoints(budgetCol.totalPointsEarned)} (-
-                      {formatUsd(budgetCol.totalPointsEarnedValueUsd, 2)})
-                    </>
-                  )}
-                </td>
-                <td className="num text-champagne">
-                  {standardCol.noMatchingFlightsLabel ? (
-                    '—'
-                  ) : (
-                    <>
-                      {formatPoints(standardCol.totalPointsEarned)} (-
-                      {formatUsd(standardCol.totalPointsEarnedValueUsd, 2)})
+                      {formatPoints(flyCol.totalPointsEarned)} (-
+                      {formatUsd(flyCol.totalPointsEarnedValueUsd, 2)})
                     </>
                   )}
                 </td>
               </tr>
               <tr className="total-row">
-                <td>Net Effective Cost</td>
+                <td>Total Effective Trip Cost</td>
                 <td className="num">{formatUsd(driveCol.netEffectiveCostUsd, 2)}</td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(budgetCol.netEffectiveCostUsd, 2)}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : formatUsd(standardCol.netEffectiveCostUsd, 2)}
+                  {flyUnavailable ? '—' : formatUsd(flyCol.netEffectiveCostUsd, 2)}
                 </td>
               </tr>
               <tr>
@@ -629,20 +662,13 @@ export function Tab4DecisionSummary({
                   ) : null}
                 </td>
                 <td className="num">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : `${formatHours(budgetCol.totalTravelHours)} RT door-to-door`}
-                </td>
-                <td className="num">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : `${formatHours(standardCol.totalTravelHours)} RT door-to-door`}
+                  {flyUnavailable ? '—' : `${formatHours(flyCol.totalTravelHours)} RT door-to-door`}
                 </td>
               </tr>
               {!isFamilyStay ? (
                 <tr>
                   <td>{tiersAndMilestones.tripCheckoutYear} Hilton Status After Trip</td>
-                  <td className="num" colSpan={3}>
+                  <td className="num" colSpan={2}>
                     <div>
                       <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
                       {highestTierCheck?.surpassBadge ? (
@@ -678,28 +704,33 @@ export function Tab4DecisionSummary({
                   {driveCol.fareProvenanceLabel} · {gasSourceShort}
                 </td>
                 <td className="num">
-                  {isFamilyStay ? flightsSourceShort : `${flightsSourceShort} · ${hotelSourceShort}`}
-                </td>
-                <td className="num">
-                  {isFamilyStay ? flightsSourceShort : `${flightsSourceShort} · ${hotelSourceShort}`}
+                  {isFamilyStay
+                    ? flightsSourceShort
+                    : `${flightsSourceShort} · ${hotelSourceShort}`}
                 </td>
               </tr>
               <tr className="no-print">
                 <td>Personal Choice</td>
-                {results.columnOrder.map((col) => {
-                  const isChosen = chosenMode === col.mode;
-                  return (
-                    <td key={col.mode} className="num">
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${isChosen ? 'btn-primary' : ''}`}
-                        onClick={() => onChooseMode(col.mode)}
-                      >
-                        {isChosen ? 'Chosen' : 'Choose This Option'}
-                      </button>
-                    </td>
-                  );
-                })}
+                <td className="num">
+                  <button
+                    id="btn-summary-choose-drive"
+                    type="button"
+                    className={`btn btn-sm ${chosenMode === 'drive' ? 'btn-primary' : ''}`}
+                    onClick={() => onChooseMode('drive')}
+                  >
+                    {chosenMode === 'drive' ? 'Chosen' : 'Choose Drive'}
+                  </button>
+                </td>
+                <td className="num">
+                  <button
+                    id="btn-summary-choose-fly"
+                    type="button"
+                    className={`btn btn-sm ${chosenMode === 'fly' ? 'btn-primary' : ''}`}
+                    onClick={() => onChooseMode('fly')}
+                  >
+                    {chosenMode === 'fly' ? 'Chosen' : 'Choose Fly'}
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>

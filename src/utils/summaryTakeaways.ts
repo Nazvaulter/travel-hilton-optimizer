@@ -13,32 +13,17 @@ export interface AnalyticalTakeawaysContent {
   perPersonCostPerHourUsd: number | null;
 }
 
-function selectComparisonFlightColumn(
+function isFlightPricedAndValid(col: TravelModeResult): boolean {
+  return !col.noMatchingFlightsLabel && !col.isUnpricedFlight;
+}
+
+function selectActiveFlightColumn(
   state: OptimizerState,
   results: OptimizerResults,
-): TravelModeResult | null {
-  const budget = results.columns.fly_budget;
-  const standard = results.columns.fly_standard;
-  const budgetValid = !budget.noMatchingFlightsLabel;
-  const standardValid = !standard.noMatchingFlightsLabel;
-
-  if (state.chosenMode === 'fly_budget' && budgetValid) return budget;
-  if (state.chosenMode === 'fly_standard' && standardValid) return standard;
-
-  if (budgetValid && standardValid) {
-    if (standard.netEffectiveCostUsd < budget.netEffectiveCostUsd - 0.005) {
-      return standard;
-    }
-    if (budget.netEffectiveCostUsd < standard.netEffectiveCostUsd - 0.005) {
-      return budget;
-    }
-    return standard.postCreditCashOutOfPocketUsd <= budget.postCreditCashOutOfPocketUsd
-      ? standard
-      : budget;
-  }
-  if (budgetValid) return budget;
-  if (standardValid) return standard;
-  return null;
+): TravelModeResult {
+  return state.flightFareTier === 'budget'
+    ? results.columns.fly_budget
+    : results.columns.fly_standard;
 }
 
 function formatModeCostClause(
@@ -49,13 +34,16 @@ function formatModeCostClause(
   if (col.noMatchingFlightsLabel) {
     return `${label} (${col.noMatchingFlightsLabel.toLowerCase()})`;
   }
+  if (col.isUnpricedFlight) {
+    return `${label} (enter airfare or refresh)`;
+  }
   const cashStr = formatUsd(col.postCreditCashOutOfPocketUsd);
   const netStr = formatUsd(col.netEffectiveCostUsd);
   if (travelers === 2) {
     const netPerPerson = formatUsd(col.netEffectiveCostUsd / 2);
-    return `${label} ${cashStr} cash / ${netStr} net RT (${netPerPerson}/person net)`;
+    return `${label} ${cashStr} cash / ${netStr} effective RT (${netPerPerson}/person)`;
   }
-  return `${label} ${cashStr} cash / ${netStr} net RT`;
+  return `${label} ${cashStr} cash / ${netStr} effective RT`;
 }
 
 export function buildAnalyticalTakeaways(
@@ -66,36 +54,26 @@ export function buildAnalyticalTakeaways(
   const driveCol = results.columns.drive;
   const budgetCol = results.columns.fly_budget;
   const standardCol = results.columns.fly_standard;
+  const activeFlyCol = selectActiveFlightColumn(state, results);
+  const tierLabel = state.flightFareTier === 'budget' ? 'Basic Economy' : 'Standard';
   const hotel = results.hotel;
   const propertyDisplay = state.hilton.selectedPropertyName || hotel.brand.name;
 
-  // 1) Total Trip Cost (Drive vs. Fly — RT)
+  // 1) Total Trip Cost (Drive vs. Fly — RT) in clean 2-column comparison
   const driveClause = formatModeCostClause(driveCol, travelers, 'Drive');
-  const budgetClause = formatModeCostClause(budgetCol, travelers, 'Fly Budget');
-  const standardClause = formatModeCostClause(standardCol, travelers, 'Fly Standard');
+  const flyClause = formatModeCostClause(activeFlyCol, travelers, `Fly (${tierLabel})`);
 
   let budgetVsStandardNote: string | null = null;
-  if (!budgetCol.noMatchingFlightsLabel && !standardCol.noMatchingFlightsLabel) {
+  if (isFlightPricedAndValid(budgetCol) && isFlightPricedAndValid(standardCol)) {
     const netDiff = budgetCol.netEffectiveCostUsd - standardCol.netEffectiveCostUsd;
-    const cashDiff = budgetCol.postCreditCashOutOfPocketUsd - standardCol.postCreditCashOutOfPocketUsd;
     if (netDiff > 0.5) {
-      const perPersonPart =
-        travelers === 2 ? ` (+${formatUsd(netDiff / 2)}/person)` : '';
-      budgetVsStandardNote = `After bags and seats, Fly Budget costs ${formatUsd(netDiff)} more than Fly Standard${perPersonPart}.`;
+      budgetVsStandardNote = `Basic Economy is ${formatUsd(netDiff, 0)} more than Standard after bags/seats.`;
     } else if (netDiff < -0.5) {
-      const savings = Math.abs(netDiff);
-      const perPersonPart =
-        travelers === 2 ? ` (${formatUsd(savings / 2)}/person)` : '';
-      budgetVsStandardNote = `After bags and seats, Fly Budget saves ${formatUsd(savings)} over Fly Standard${perPersonPart}.`;
-    } else if (cashDiff > 0.5) {
-      budgetVsStandardNote = `After bags and seats, Fly Budget requires ${formatUsd(cashDiff)} more cash than Fly Standard with similar net cost.`;
-    } else {
-      budgetVsStandardNote =
-        'After bags and seats, Fly Budget and Fly Standard are essentially tied on RT net cost.';
+      budgetVsStandardNote = `Basic Economy saves ${formatUsd(Math.abs(netDiff), 0)} over Standard after bags/seats.`;
     }
   }
 
-  const totalTripCostText = `${driveClause}; ${budgetClause}; ${standardClause}.${
+  const totalTripCostText = `${driveClause}; ${flyClause}.${
     budgetVsStandardNote ? ` ${budgetVsStandardNote}` : ''
   }`;
 
@@ -114,10 +92,9 @@ export function buildAnalyticalTakeaways(
   }
 
   // 3) Time Tradeoff (Is Flying Worth It?)
-  const flightCol = selectComparisonFlightColumn(state, results);
   const driveTimeLabel = formatHours(driveCol.totalTravelHours);
 
-  if (!flightCol) {
+  if (activeFlyCol.noMatchingFlightsLabel) {
     return {
       totalTripCostText,
       budgetVsStandardNote,
@@ -132,10 +109,24 @@ export function buildAnalyticalTakeaways(
     };
   }
 
-  const tierLabel = flightCol.mode === 'fly_budget' ? 'Budget' : 'Standard';
-  const flightTimeLabel = formatHours(flightCol.totalTravelHours);
-  const netDelta = flightCol.netEffectiveCostUsd - driveCol.netEffectiveCostUsd;
-  const hoursSaved = driveCol.totalTravelHours - flightCol.totalTravelHours;
+  if (activeFlyCol.isUnpricedFlight) {
+    return {
+      totalTripCostText,
+      budgetVsStandardNote,
+      hotelVerdictText,
+      timeTradeoffMainLine: `Driving takes ${driveTimeLabel} RT${
+        state.drive.includeEnRouteStop ? ' (plus 2 overnight stops)' : ''
+      }; enter airfare or refresh live flights to compare Fly vs. Drive cost and time tradeoff.`,
+      timeTradeoffGutCheckLine: null,
+      comparedFlightMode: null,
+      combinedCostPerHourUsd: null,
+      perPersonCostPerHourUsd: null,
+    };
+  }
+
+  const flightTimeLabel = formatHours(activeFlyCol.totalTravelHours);
+  const netDelta = activeFlyCol.netEffectiveCostUsd - driveCol.netEffectiveCostUsd;
+  const hoursSaved = driveCol.totalTravelHours - activeFlyCol.totalTravelHours;
 
   if (hoursSaved > 0.05) {
     const savedLabel = formatHours(hoursSaved);
@@ -150,8 +141,8 @@ export function buildAnalyticalTakeaways(
 
       const timeTradeoffMainLine =
         travelers === 2
-          ? `Flying ${tierLabel} costs ${xStr} more RT net (+${yStr}/person) to save ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — ${pStr}/hr per person (${cStr}/hr combined).`
-          : `Flying ${tierLabel} costs ${xStr} more RT net to save ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — ${cStr}/hr.`;
+          ? `Flying (${tierLabel}) costs ${xStr} more RT effective (+${yStr}/person) to save ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — ${pStr}/hr per person (${cStr}/hr combined).`
+          : `Flying (${tierLabel}) costs ${xStr} more RT effective to save ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — ${cStr}/hr.`;
 
       const timeTradeoffGutCheckLine = `Quick gut check: Would you pay ${pStr} right now to skip an hour on the highway? (For context, the 2026 U.S. DOT intercity benchmark is ~$28/hr per person.)`;
 
@@ -161,7 +152,7 @@ export function buildAnalyticalTakeaways(
         hotelVerdictText,
         timeTradeoffMainLine,
         timeTradeoffGutCheckLine,
-        comparedFlightMode: flightCol.mode as 'fly_budget' | 'fly_standard',
+        comparedFlightMode: activeFlyCol.mode as 'fly_budget' | 'fly_standard',
         combinedCostPerHourUsd: combinedPerHour,
         perPersonCostPerHourUsd: perPersonPerHour,
       };
@@ -173,10 +164,10 @@ export function buildAnalyticalTakeaways(
       const sPerPersonStr = formatUsd(savings / 2, 0);
       const timeTradeoffMainLine =
         travelers === 2
-          ? `Flying ${tierLabel} saves ${sStr} RT net (${sPerPersonStr}/person) and saves ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — cheaper and faster than driving.`
-          : `Flying ${tierLabel} saves ${sStr} RT net and saves ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — cheaper and faster than driving.`;
+          ? `Flying (${tierLabel}) saves ${sStr} RT effective (${sPerPersonStr}/person) and saves ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — cheaper and faster than driving.`
+          : `Flying (${tierLabel}) saves ${sStr} RT effective and saves ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — cheaper and faster than driving.`;
       const timeTradeoffGutCheckLine =
-        'Quick gut check: Flying already beats driving on both net cost and travel time (for context, the 2026 U.S. DOT intercity benchmark is ~$28/hr per person).';
+        'Quick gut check: Flying already beats driving on both effective cost and travel time (for context, the 2026 U.S. DOT intercity benchmark is ~$28/hr per person).';
 
       return {
         totalTripCostText,
@@ -184,7 +175,7 @@ export function buildAnalyticalTakeaways(
         hotelVerdictText,
         timeTradeoffMainLine,
         timeTradeoffGutCheckLine,
-        comparedFlightMode: flightCol.mode as 'fly_budget' | 'fly_standard',
+        comparedFlightMode: activeFlyCol.mode as 'fly_budget' | 'fly_standard',
         combinedCostPerHourUsd: netDelta / hoursSaved,
         perPersonCostPerHourUsd: netDelta / hoursSaved / travelers,
       };
@@ -192,8 +183,8 @@ export function buildAnalyticalTakeaways(
 
     const timeTradeoffMainLine =
       travelers === 2
-        ? `Flying ${tierLabel} matches driving on RT net cost while saving ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — $0/hr per person ($0/hr combined).`
-        : `Flying ${tierLabel} matches driving on RT net cost while saving ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — $0/hr.`;
+        ? `Flying (${tierLabel}) matches driving on RT effective cost while saving ${savedLabel} each (${driveTimeLabel} vs. ${flightTimeLabel} RT) — $0/hr per person ($0/hr combined).`
+        : `Flying (${tierLabel}) matches driving on RT effective cost while saving ${savedLabel} RT (${driveTimeLabel} vs. ${flightTimeLabel} RT) — $0/hr.`;
     const timeTradeoffGutCheckLine =
       'Quick gut check: Would you pay $0 right now to skip an hour on the highway? (For context, the 2026 U.S. DOT intercity benchmark is ~$28/hr per person.)';
 
@@ -203,7 +194,7 @@ export function buildAnalyticalTakeaways(
       hotelVerdictText,
       timeTradeoffMainLine,
       timeTradeoffGutCheckLine,
-      comparedFlightMode: flightCol.mode as 'fly_budget' | 'fly_standard',
+      comparedFlightMode: activeFlyCol.mode as 'fly_budget' | 'fly_standard',
       combinedCostPerHourUsd: 0,
       perPersonCostPerHourUsd: 0,
     };
@@ -213,18 +204,18 @@ export function buildAnalyticalTakeaways(
   const extraFlightTime = formatHours(Math.abs(hoursSaved));
   const costSummary =
     netDelta > 0.5
-      ? `costs ${formatUsd(netDelta, 0)} more RT net`
+      ? `costs ${formatUsd(netDelta, 0)} more RT effective`
       : netDelta < -0.5
-        ? `saves ${formatUsd(Math.abs(netDelta), 0)} RT net`
-        : 'matches driving on RT net cost';
+        ? `saves ${formatUsd(Math.abs(netDelta), 0)} RT effective`
+        : 'matches driving on RT effective cost';
 
   return {
     totalTripCostText,
     budgetVsStandardNote,
     hotelVerdictText,
-    timeTradeoffMainLine: `Flying ${tierLabel} ${costSummary} and takes ${extraFlightTime} longer door-to-door than driving (${flightTimeLabel} vs. ${driveTimeLabel} RT).`,
+    timeTradeoffMainLine: `Flying (${tierLabel}) ${costSummary} and takes ${extraFlightTime} longer door-to-door than driving (${flightTimeLabel} vs. ${driveTimeLabel} RT).`,
     timeTradeoffGutCheckLine: null,
-    comparedFlightMode: flightCol.mode as 'fly_budget' | 'fly_standard',
+    comparedFlightMode: activeFlyCol.mode as 'fly_budget' | 'fly_standard',
     combinedCostPerHourUsd: null,
     perPersonCostPerHourUsd: null,
   };

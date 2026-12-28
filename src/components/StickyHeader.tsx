@@ -1,19 +1,20 @@
 import {
-  resolveFlightTierSelection,
+  getActiveFlightTierLabel,
+  getActiveFlyColumn,
   type FlightTierSelectionSummary,
 } from '../state/useOptimizerState';
 import type {
   OptimizerResults,
   OptimizerState,
   TabId,
-  TravelModeId,
+  TopLevelTravelMode,
 } from '../types/optimizer';
 import { formatHours, formatPlaceDisplay, formatUsd } from '../utils/formatters';
 
 interface StickyHeaderProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
-  onSelectCompareMode?: (mode: TravelModeId) => void;
+  onSelectCompareMode?: (mode: TopLevelTravelMode) => void;
   onRefreshLive: () => void;
   isRefreshingLive: boolean;
   state: OptimizerState;
@@ -36,16 +37,12 @@ export function StickyHeader({
   isRefreshingLive,
   state,
   results,
-  flightSelection: providedSelection,
 }: StickyHeaderProps) {
-  const { trip, chosenMode } = state;
+  const { trip, chosenMode, flightFareTier } = state;
   const isFamilyStay = trip.lodgingMode === 'family';
-  const flightSelection = providedSelection ?? resolveFlightTierSelection(results, chosenMode);
-  const bothFlightsValid =
-    !results.columns.fly_budget.noMatchingFlightsLabel &&
-    !results.columns.fly_standard.noMatchingFlightsLabel;
-  const showLowerNetTag =
-    bothFlightsValid && Math.abs(flightSelection.budgetExtraOverStandardNetUsd) > 0.5;
+  const driveCol = results.columns.drive;
+  const flyCol = getActiveFlyColumn(state, results);
+  const tierLabel = getActiveFlightTierLabel(flightFareTier);
 
   const tabs = TABS.map((tab) =>
     tab.id === 'hilton' && isFamilyStay
@@ -77,87 +74,112 @@ export function StickyHeader({
           </div>
         </div>
 
-        {/* Always-Visible Neutral 3-Column Comparison Strip */}
+        {/* Always-Visible Clean 2-Column Comparison Strip: DRIVE | FLY */}
         <div
-          className="masthead-modes-strip tabular-nums"
+          className="masthead-modes-strip masthead-modes-strip-2 tabular-nums"
           role="region"
-          aria-label="Live 3-Mode Summary"
+          aria-label="Live Drive vs Fly Summary"
         >
-          {results.columnOrder.map((col) => {
-            const isExplicitChosen = chosenMode === col.mode;
-            const isDefaultSelected =
-              chosenMode === null && flightSelection.effectiveSelectedMode === col.mode;
-            const isHighlighted = isExplicitChosen || isDefaultSelected;
-            const isLowerNetFlight =
-              showLowerNetTag &&
-              col.mode !== 'drive' &&
-              flightSelection.lowerNetFlightMode === col.mode;
-            return (
-              <button
-                key={col.mode}
-                id={`masthead-mode-${col.mode}`}
-                type="button"
-                className={`masthead-mode-cell ${isHighlighted ? 'chosen' : ''}`}
-                onClick={() => {
-                  onSelectTab('compare');
-                  onSelectCompareMode?.(col.mode);
-                }}
-              >
-                <div className="masthead-mode-head">
-                  <span className="masthead-mode-name">{col.label}</span>
-                  <span className="masthead-mode-tags">
-                    {isLowerNetFlight ? (
-                      <span className="masthead-lower-net-tag">Lower Net</span>
-                    ) : null}
-                    {isExplicitChosen ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
-                  </span>
+          {/* DRIVE Column */}
+          <button
+            id="masthead-mode-drive"
+            type="button"
+            className={`masthead-mode-cell ${chosenMode === 'drive' ? 'chosen' : ''}`}
+            onClick={() => {
+              onSelectTab('compare');
+              onSelectCompareMode?.('drive');
+            }}
+          >
+            <div className="masthead-mode-head">
+              <span className="masthead-mode-name">DRIVE</span>
+              <span className="masthead-mode-tags">
+                {chosenMode === 'drive' ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+              </span>
+            </div>
+            <div className="masthead-mode-costs">
+              <span className="masthead-cash-val">
+                {formatUsd(driveCol.postCreditCashOutOfPocketUsd)} cash
+              </span>
+              <span className="masthead-net-val">
+                ({formatUsd(driveCol.netEffectiveCostUsd)} effective)
+              </span>
+              <span className="masthead-rt-tag">RT total</span>
+              {trip.travelers === 2 ? (
+                <span className="masthead-per-person">
+                  · {formatUsd(driveCol.netEffectiveCostUsd / 2)}/ea
+                </span>
+              ) : null}
+            </div>
+            <div className="masthead-mode-sub">
+              <span>{formatHours(driveCol.totalTravelHours)} RT</span>
+              {state.drive.includeEnRouteStop ? (
+                <span className="masthead-mode-carrier">
+                  {' '}
+                  · +2 overnight stops (driving/rest hrs only)
+                </span>
+              ) : null}
+            </div>
+          </button>
+
+          {/* FLY Column */}
+          <button
+            id="masthead-mode-fly"
+            type="button"
+            className={`masthead-mode-cell ${chosenMode === 'fly' ? 'chosen' : ''}`}
+            onClick={() => {
+              onSelectTab('compare');
+              onSelectCompareMode?.('fly');
+            }}
+          >
+            <div className="masthead-mode-head">
+              <span className="masthead-mode-name">
+                FLY <span className="masthead-tier-sublabel">· {tierLabel}</span>
+              </span>
+              <span className="masthead-mode-tags">
+                {chosenMode === 'fly' ? <span className="masthead-chosen-tag">CHOSEN</span> : null}
+              </span>
+            </div>
+            {flyCol.noMatchingFlightsLabel ? (
+              <>
+                <div className="masthead-mode-costs">
+                  <span className="masthead-mode-carrier">{flyCol.noMatchingFlightsLabel}</span>
                 </div>
-                {col.noMatchingFlightsLabel ? (
-                  <>
-                    <div className="masthead-mode-costs">
-                      <span className="masthead-mode-carrier">{col.noMatchingFlightsLabel}</span>
-                    </div>
-                    <div className="masthead-mode-sub">
-                      <span className="masthead-mode-carrier">Adjust Max Stops or enter manual fare</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="masthead-mode-costs">
-                      <span className="masthead-cash-val">
-                        {formatUsd(col.postCreditCashOutOfPocketUsd)} out-of-pocket
-                      </span>
-                      <span className="masthead-net-val">
-                        ({formatUsd(col.netEffectiveCostUsd)} after rewards)
-                      </span>
-                      <span className="masthead-rt-tag">RT total</span>
-                      {trip.travelers === 2 ? (
-                        <span className="masthead-per-person">
-                          · {formatUsd(col.netEffectiveCostUsd / 2)}/ea
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="masthead-mode-sub">
-                      <span>
-                        {col.mode === 'drive'
-                          ? `${formatHours(col.totalTravelHours)} RT`
-                          : `${formatHours(col.totalTravelHours)} RT door-to-door`}
-                      </span>
-                      {col.mode === 'drive' && state.drive.includeEnRouteStop ? (
-                        <span className="masthead-mode-carrier">
-                          {' '}
-                          · +2 overnight stops (driving/rest hrs only)
-                        </span>
-                      ) : null}
-                      {col.mode !== 'drive' ? (
-                        <span className="masthead-mode-carrier"> · {col.carrierSummaryLabel}</span>
-                      ) : null}
-                    </div>
-                  </>
-                )}
-              </button>
-            );
-          })}
+                <div className="masthead-mode-sub">
+                  <span className="masthead-mode-carrier">Adjust Max Stops or enter manual fare</span>
+                </div>
+              </>
+            ) : flyCol.isUnpricedFlight ? (
+              <>
+                <div className="masthead-mode-costs">
+                  <span className="masthead-unpriced-val">Enter airfare or refresh</span>
+                </div>
+                <div className="masthead-mode-sub">
+                  <span className="masthead-mode-carrier">Refresh Live Data or enter manual fare</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="masthead-mode-costs">
+                  <span className="masthead-cash-val">
+                    {formatUsd(flyCol.postCreditCashOutOfPocketUsd)} cash
+                  </span>
+                  <span className="masthead-net-val">
+                    ({formatUsd(flyCol.netEffectiveCostUsd)} effective)
+                  </span>
+                  <span className="masthead-rt-tag">RT total</span>
+                  {trip.travelers === 2 ? (
+                    <span className="masthead-per-person">
+                      · {formatUsd(flyCol.netEffectiveCostUsd / 2)}/ea
+                    </span>
+                  ) : null}
+                </div>
+                <div className="masthead-mode-sub">
+                  <span>{formatHours(flyCol.totalTravelHours)} RT door-to-door</span>
+                  <span className="masthead-mode-carrier"> · {flyCol.carrierSummaryLabel}</span>
+                </div>
+              </>
+            )}
+          </button>
         </div>
 
         {/* Single-Row 4-Tab Bar */}

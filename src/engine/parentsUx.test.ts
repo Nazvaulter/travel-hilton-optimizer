@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultOptimizerState } from '../constants/presets';
 import {
+  applyFlyGroundPatch,
   applyTripPatch,
   buildTextSummary,
   deriveTripNightsFromDates,
@@ -111,24 +112,20 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     state = applyTripPatch(state, {
       startDate: '2026-09-01',
       endDate: '2026-09-08',
-      destinationTransport: 'rental_car',
-      airportParkingMode: 'park',
     });
-    state.flyBudget.airportDailyParkingRate = 15;
-    state.flyStandard.airportDailyParkingRate = 15;
-    state.flyBudget.dailyRentalRate = 50;
-    state.flyStandard.dailyRentalRate = 50;
-    state.flyBudget.useNationalExecutive = false;
-    state.flyStandard.useNationalExecutive = false;
-    state.flyBudget.rentalTaxesFees = 0;
-    state.flyStandard.rentalTaxesFees = 0;
-    state.flyBudget.rentalFuelUsd = 0;
-    state.flyStandard.rentalFuelUsd = 0;
+    state = applyFlyGroundPatch(state, {
+      destGroundMode: 'rental',
+      homeAccessMode: 'parking',
+      airportDailyParkingRate: 15,
+      dailyRentalRate: 50,
+      useNationalExecutive: false,
+      rentalTaxesFees: 0,
+      rentalFuelUsd: 0,
+    });
 
     // 7 nights -> 8 airport parking days & 7 rental car nights
     expect(state.trip.nights).toBe(7);
-    expect(state.flyBudget.airportParkingDays).toBe(8);
-    expect(state.flyStandard.airportParkingDays).toBe(8);
+    expect(state.flyGround.airportParkingDays).toBe(8);
 
     const res7 = calculateOptimizerResults(state);
     // Parking = 8 * $15 = $120; Rental = 7 * $50 = $350 -> groundAndParkingUsd = $470
@@ -138,8 +135,7 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     // Changing return date to 3 nights later automatically shrinks both parking days (4) and rental nights (3)
     const state3 = applyTripPatch(state, { endDate: '2026-09-04' });
     expect(state3.trip.nights).toBe(3);
-    expect(state3.flyBudget.airportParkingDays).toBe(4);
-    expect(state3.flyStandard.airportParkingDays).toBe(4);
+    expect(state3.flyGround.airportParkingDays).toBe(4);
 
     const res3 = calculateOptimizerResults(state3);
     // Parking = 4 * $15 = $60; Rental = 3 * $50 = $150 -> groundAndParkingUsd = $210
@@ -152,29 +148,28 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     expect(movedForward.trip.endDate).toBe('2026-09-23');
   });
 
-  it('(c) computes destinationTransport (family_pickup, rental_car, rideshare) and airportParkingMode (park, dropoff) accurately and swaps route cleanly', () => {
+  it('(c) computes shared flyGround (homeAccessMode & destGroundMode) accurately and preserves flyGround during swapTripRoute', () => {
     const base = createDefaultOptimizerState();
     base.trip.lodgingMode = 'family';
     base.trip.nights = 4;
-    base.flyBudget.airportParkingDays = 5;
-    base.flyStandard.airportParkingDays = 5;
-    base.flyBudget.airportDailyParkingRate = 14; // $70
-    base.flyStandard.airportDailyParkingRate = 14; // $70
-    base.flyBudget.dailyRentalRate = 60;
-    base.flyStandard.dailyRentalRate = 60;
-    base.flyBudget.useNationalExecutive = false;
-    base.flyStandard.useNationalExecutive = false;
-    base.flyBudget.rentalTaxesFees = 40;
-    base.flyStandard.rentalTaxesFees = 40;
-    base.flyBudget.rentalFuelUsd = 20;
-    base.flyStandard.rentalFuelUsd = 20;
-    base.flyBudget.destRideshareTotal = 130;
-    base.flyStandard.destRideshareTotal = 130;
+    base.flyGround = {
+      ...base.flyGround,
+      homeAccessMode: 'parking',
+      airportParkingDays: 5,
+      airportDailyParkingRate: 14, // $70
+      homeAirportRideshareRT: 95,
+      destGroundMode: 'family_pickup',
+      dailyRentalRate: 60,
+      useNationalExecutive: false,
+      rentalTaxesFees: 40,
+      rentalFuelUsd: 20,
+      destRideshareTotal: 130,
+    };
 
-    // 1) Default: family_pickup ($0) + park ($70)
+    // 1) Default: family_pickup ($0) + parking ($70)
     const familyPickupPark = calculateOptimizerResults(base);
-    expect(base.trip.destinationTransport).toBe('family_pickup');
-    expect(base.trip.airportParkingMode).toBe('park');
+    expect(base.flyGround.destGroundMode).toBe('family_pickup');
+    expect(base.flyGround.homeAccessMode).toBe('parking');
     expect(familyPickupPark.columns.fly_budget.groundAndParkingUsd).toBe(70);
     expect(familyPickupPark.columns.fly_standard.groundAndParkingUsd).toBe(70);
     expect(
@@ -183,7 +178,7 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     ).toBe(0);
 
     // 2) Drop-off ($0) + family_pickup ($0) -> $0 total ground & parking
-    const dropoffState = applyTripPatch(base, { airportParkingMode: 'dropoff' });
+    const dropoffState = applyFlyGroundPatch(base, { homeAccessMode: 'dropoff' });
     const dropoffRes = calculateOptimizerResults(dropoffState);
     expect(dropoffRes.columns.fly_budget.groundAndParkingUsd).toBe(0);
     expect(dropoffRes.columns.fly_standard.groundAndParkingUsd).toBe(0);
@@ -191,10 +186,10 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
       dropoffRes.columns.fly_standard.lines.find((l) => l.key === 'home_access')?.label,
     ).toBe('Home Airport Drop-Off');
 
-    // 3) Rental car + park -> $70 parking + (4 * $60 + $40 tax + $20 fuel = $300) = $370
-    const rentalState = applyTripPatch(base, {
-      destinationTransport: 'rental_car',
-      airportParkingMode: 'park',
+    // 3) Rental car + parking -> $70 parking + (4 * $60 + $40 tax + $20 fuel = $300) = $370
+    const rentalState = applyFlyGroundPatch(base, {
+      destGroundMode: 'rental',
+      homeAccessMode: 'parking',
     });
     const rentalRes = calculateOptimizerResults(rentalState);
     expect(rentalRes.columns.fly_budget.groundAndParkingUsd).toBe(370);
@@ -206,16 +201,23 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     );
 
     // 4) Rideshare + dropoff -> $0 parking + $130 rideshare = $130
-    const rideshareState = applyTripPatch(base, {
-      destinationTransport: 'rideshare',
-      airportParkingMode: 'dropoff',
+    const rideshareState = applyFlyGroundPatch(base, {
+      destGroundMode: 'rideshare',
+      homeAccessMode: 'dropoff',
     });
     const rideshareRes = calculateOptimizerResults(rideshareState);
     expect(rideshareRes.columns.fly_budget.groundAndParkingUsd).toBe(130);
     expect(rideshareRes.columns.fly_standard.groundAndParkingUsd).toBe(130);
 
-    // 5) Swap Origin <-> Destination swaps cities, coords, states, airports, and preserves distance
+    // 5) Swap Origin <-> Destination swaps cities, coords, states, airports, preserves distance and flyGround
     const preSwap = createDefaultOptimizerState();
+    preSwap.flyGround = {
+      ...preSwap.flyGround,
+      homeAccessMode: 'rideshare',
+      homeAirportRideshareRT: 88,
+      destGroundMode: 'rental',
+      dailyRentalRate: 64,
+    };
     preSwap.flyBudget.fareSource = 'live_serpapi';
     preSwap.flyBudget.selectedItineraryId = 'it-sav-abe';
     preSwap.flyBudget.roundTripFarePerPerson = 189;
@@ -233,9 +235,12 @@ describe('Parents UX: Family Stay Mode, Ground Transport, Auto Nights, Swap Rout
     expect(swapped.trip.destLat).toBe(preSwap.trip.originLat);
     expect(swapped.trip.tripName).toBe('Allentown to Bluffton');
     expect(swapped.trip.roundTripMiles).toBe(preSwap.trip.roundTripMiles);
+    // Preserves shared flyGround state intact during route swap
+    expect(swapped.flyGround).toEqual(preSwap.flyGround);
     // Clears stale live itinerary for reversed pair while keeping manual entries intact
     expect(swapped.flyBudget.selectedItineraryId).toBeNull();
     expect(swapped.flyBudget.fareSource).toBe('manual');
+    expect(swapped.flyBudget.roundTripFarePerPerson).toBe(0);
     expect(swapped.flyStandard.roundTripFarePerPerson).toBe(299);
   });
 

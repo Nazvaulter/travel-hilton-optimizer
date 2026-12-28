@@ -129,10 +129,10 @@ select {
   color: var(--ink-secondary);
 }
 
-/* Always-Visible Equal-Weight 3-Column Masthead Strip */
+/* Always-Visible Equal-Weight 2-Column Masthead Strip: DRIVE | FLY */
 .masthead-modes-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-bottom: 1px solid var(--rule-hairline);
 }
 
@@ -179,6 +179,18 @@ select {
 
 .masthead-mode-cell.chosen .masthead-mode-name {
   color: var(--hilton-navy);
+}
+
+.masthead-tier-sublabel {
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+}
+
+.masthead-unpriced-val {
+  color: var(--accent-champagne);
+  font-weight: 600;
 }
 
 .masthead-chosen-tag {
@@ -776,7 +788,7 @@ select {
 }
 
 .matrix-metric-col {
-  width: 22%;
+  width: 28%;
   text-align: left;
   font-size: 0.72rem;
   font-weight: 700;
@@ -786,7 +798,7 @@ select {
 }
 
 .matrix-mode-col {
-  width: 26%;
+  width: 36%;
   text-align: right;
   border-left: 1px solid var(--rule-hairline);
   border-top: 3px solid transparent;
@@ -807,6 +819,52 @@ select {
 
 .matrix-mode-col.chosen .matrix-col-title {
   color: var(--hilton-navy);
+}
+
+.matrix-tier-sublabel {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-top: 0.05rem;
+}
+
+.matrix-itinerary-block {
+  margin-top: 0.35rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.itinerary-schedule-line {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+
+.itinerary-return-note {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  margin-top: 0.12rem;
+  line-height: 1.3;
+}
+
+.fly-tier-toggle-box {
+  margin-bottom: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.fly-tier-hint {
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.receipt-subtotal-row {
+  background-color: var(--bg-paper-subtle);
+  padding: 0.55rem 0.5rem;
+  margin: 0 -0.5rem;
 }
 
 .matrix-chosen-pill {
@@ -921,10 +979,10 @@ select {
   display: none;
 }
 
-/* Tabbed Detail Editors (Tab 2) */
+/* Tabbed Detail Editors (Tab 2: Drive Details | Fly Details) */
 .detail-tabs-bar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-bottom: 1px solid var(--rule-editorial);
   background-color: var(--bg-paper);
 }
@@ -2630,17 +2688,17 @@ select {
     grid-template-columns: 1fr;
   }
 
-  /* Compact 3-Column Comparison Matrix at 390px without horizontal overflow */
+  /* Compact 2-Column Comparison Matrix at 390px without horizontal overflow */
   .compare-matrix-table th,
   .compare-matrix-table td {
-    padding: 0.5rem 0.25rem;
+    padding: 0.5rem 0.35rem;
   }
   .matrix-metric-col {
-    width: 24%;
-    font-size: 0.64rem;
+    width: 30%;
+    font-size: 0.66rem;
   }
   .matrix-mode-col {
-    width: 25.33%;
+    width: 35%;
   }
   .matrix-col-title {
     font-size: 0.92rem;

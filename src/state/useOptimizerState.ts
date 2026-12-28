@@ -14,11 +14,13 @@ import {
 } from '../constants/presets';
 import { getAirlineFeeProfile } from '../data/airlineFees';
 import type {
-  AirportParkingMode,
+  AirportAccessMode,
   CarrierId,
-  DestinationTransportMode,
+  DestGroundMode,
   DriveInputs,
+  FlightFareTier,
   FlyBudgetInputs,
+  FlyGroundInputs,
   FlyStandardInputs,
   GlobalAssumptions,
   HiltonHotelTierId,
@@ -29,11 +31,17 @@ import type {
   NearbyHiltonProperty,
   OptimizerResults,
   OptimizerState,
+  TopLevelTravelMode,
   TravelModeId,
+  TravelModeResult,
   TravelerCardWallet,
   TripBasics,
   YtdStatusInputs,
 } from '../types/optimizer';
+import {
+  RETURN_FLIGHT_TIMES_FALLBACK,
+  formatFlightSlotScheduleLine,
+} from '../utils/flightItinerary';
 import { formatCpp, formatHours, formatPlaceDisplay, formatPoints, formatUsd } from '../utils/formatters';
 import { buildAnalyticalTakeaways } from '../utils/summaryTakeaways';
 import {
@@ -59,18 +67,54 @@ export interface FlightTierSelectionSummary {
   budgetMoreExpensiveAmountUsd: number;
 }
 
+export function getActiveFlightModeId(tier: FlightFareTier | undefined): 'fly_budget' | 'fly_standard' {
+  return tier === 'budget' ? 'fly_budget' : 'fly_standard';
+}
+
+export function getActiveFlightTierLabel(tier: FlightFareTier | undefined): string {
+  return tier === 'budget' ? 'Basic Economy' : 'Standard';
+}
+
+export function getActiveFlyColumn(
+  state: Pick<OptimizerState, 'flightFareTier'>,
+  results: OptimizerResults,
+): TravelModeResult {
+  return results.columns[getActiveFlightModeId(state.flightFareTier)];
+}
+
+export function isFlightColumnPriced(col: TravelModeResult): boolean {
+  return !col.noMatchingFlightsLabel && !col.isUnpricedFlight;
+}
+
+export function getBudgetVsStandardHint(results: OptimizerResults): string | null {
+  const budgetCol = results.columns.fly_budget;
+  const standardCol = results.columns.fly_standard;
+  if (!isFlightColumnPriced(budgetCol) || !isFlightColumnPriced(standardCol)) {
+    return null;
+  }
+  const diff = budgetCol.netEffectiveCostUsd - standardCol.netEffectiveCostUsd;
+  if (diff < -0.5) {
+    return `Basic Economy saves ${formatUsd(Math.abs(diff), 0)} after bags/seats`;
+  }
+  if (diff > 0.5) {
+    return `Basic Economy is ${formatUsd(diff, 0)} more after bags/seats`;
+  }
+  return 'Basic Economy and Standard are tied after bags/seats';
+}
+
 /**
  * Resolves the lower-net flight default and `budgetMoreExpensive` comparison flag
  * without ever overriding an explicit manual `chosenMode` click.
  */
 export function resolveFlightTierSelection(
   results: OptimizerResults,
-  chosenMode: TravelModeId | null,
+  chosenMode: TopLevelTravelMode | TravelModeId | null,
+  flightFareTier: FlightFareTier = 'standard',
 ): FlightTierSelectionSummary {
   const budgetCol = results.columns.fly_budget;
   const standardCol = results.columns.fly_standard;
-  const budgetValid = !budgetCol.noMatchingFlightsLabel;
-  const standardValid = !standardCol.noMatchingFlightsLabel;
+  const budgetValid = isFlightColumnPriced(budgetCol);
+  const standardValid = isFlightColumnPriced(standardCol);
 
   let lowerNetFlightMode: 'fly_budget' | 'fly_standard' | null = null;
   if (budgetValid && standardValid) {
@@ -118,12 +162,19 @@ export function resolveFlightTierSelection(
     : 0;
 
   const isManualSelection = chosenMode !== null;
-  const effectiveSelectedMode: TravelModeId | null = chosenMode ?? lowerNetFlightMode;
+  const resolvedChosenMode: TravelModeId | null =
+    chosenMode === 'fly'
+      ? getActiveFlightModeId(flightFareTier)
+      : chosenMode === 'drive' || chosenMode === 'fly_budget' || chosenMode === 'fly_standard'
+        ? chosenMode
+        : null;
+
+  const effectiveSelectedMode: TravelModeId | null = resolvedChosenMode ?? lowerNetFlightMode;
 
   let effectiveFlightMode: 'fly_budget' | 'fly_standard' | null = lowerNetFlightMode;
-  if (chosenMode === 'fly_budget' && budgetValid) {
+  if (resolvedChosenMode === 'fly_budget' && budgetValid) {
     effectiveFlightMode = 'fly_budget';
-  } else if (chosenMode === 'fly_standard' && standardValid) {
+  } else if (resolvedChosenMode === 'fly_standard' && standardValid) {
     effectiveFlightMode = 'fly_standard';
   }
 
@@ -149,25 +200,214 @@ function normalizeLodgingMode(val: unknown): LodgingMode {
   return val === 'family' ? 'family' : 'hotel';
 }
 
-function normalizeDestinationTransport(val: unknown): DestinationTransportMode {
-  if (val === 'rental_car' || val === 'rideshare' || val === 'family_pickup') return val;
+function normalizeHomeAccessMode(val: unknown): AirportAccessMode {
+  if (val === 'dropoff' || val === 'rideshare' || val === 'parking') return val;
+  if (val === 'park') return 'parking';
+  return 'parking';
+}
+
+function normalizeDestGroundMode(val: unknown): DestGroundMode {
+  if (val === 'rental' || val === 'rideshare' || val === 'family_pickup') return val;
+  if (val === 'rental_car') return 'rental';
   return 'family_pickup';
 }
 
-function normalizeAirportParkingMode(val: unknown): AirportParkingMode {
-  return val === 'dropoff' ? 'dropoff' : 'park';
+function normalizeFlightFareTier(val: unknown): FlightFareTier {
+  return val === 'budget' ? 'budget' : 'standard';
 }
 
-function mapDestinationTransportToDestGround(
-  mode: DestinationTransportMode,
-): 'family_pickup' | 'rental' | 'rideshare' {
-  if (mode === 'rental_car') return 'rental';
-  if (mode === 'rideshare') return 'rideshare';
-  return 'family_pickup';
+function clearBudgetScheduleMetadata(slot: FlyBudgetInputs): FlyBudgetInputs {
+  return {
+    ...slot,
+    flightNumbersLabel: undefined,
+    outboundDepartureTime: undefined,
+    outboundArrivalTime: undefined,
+    departureAirportIata: undefined,
+    arrivalAirportIata: undefined,
+    layoverAirportIds: undefined,
+    departureToken: undefined,
+  };
 }
 
-function mapAirportParkingToHomeAccess(mode: AirportParkingMode): 'parking' | 'dropoff' {
-  return mode === 'dropoff' ? 'dropoff' : 'parking';
+function clearStandardScheduleMetadata(slot: FlyStandardInputs): FlyStandardInputs {
+  return {
+    ...slot,
+    flightNumbersLabel: undefined,
+    outboundDepartureTime: undefined,
+    outboundArrivalTime: undefined,
+    departureAirportIata: undefined,
+    arrivalAirportIata: undefined,
+    layoverAirportIds: undefined,
+    departureToken: undefined,
+  };
+}
+
+export function resetLiveFlightBudgetSlot(
+  slot: FlyBudgetInputs,
+  defaults: FlyBudgetInputs = createDefaultOptimizerState().flyBudget,
+): FlyBudgetInputs {
+  if (slot.fareSource !== 'live_serpapi') {
+    return clearBudgetScheduleMetadata({
+      ...slot,
+      selectedItineraryId: null,
+    });
+  }
+  return {
+    ...slot,
+    carrierId: defaults.carrierId,
+    carrierLabel: defaults.carrierLabel,
+    flightNumbersLabel: undefined,
+    stopsLabel: defaults.stopsLabel,
+    stopsCount: null,
+    oneWayDurationMinutes: null,
+    outboundDepartureTime: undefined,
+    outboundArrivalTime: undefined,
+    departureAirportIata: undefined,
+    arrivalAirportIata: undefined,
+    layoverAirportIds: undefined,
+    departureToken: undefined,
+    slotNotice: null,
+    isOneStopFallback: false,
+    fareSource: 'manual',
+    priceInsightLevel: null,
+    selectedItineraryId: null,
+    roundTripFarePerPerson: 0,
+    flightHoursRT: defaults.flightHoursRT,
+    layoverHoursRT: defaults.layoverHoursRT,
+  };
+}
+
+export function resetLiveFlightStandardSlot(
+  slot: FlyStandardInputs,
+  defaults: FlyStandardInputs = createDefaultOptimizerState().flyStandard,
+): FlyStandardInputs {
+  if (slot.fareSource !== 'live_serpapi') {
+    return clearStandardScheduleMetadata({
+      ...slot,
+      selectedItineraryId: null,
+    });
+  }
+  return {
+    ...slot,
+    carrierId: defaults.carrierId,
+    carrierLabel: defaults.carrierLabel,
+    flightNumbersLabel: undefined,
+    stopsLabel: defaults.stopsLabel,
+    stopsCount: null,
+    oneWayDurationMinutes: null,
+    outboundDepartureTime: undefined,
+    outboundArrivalTime: undefined,
+    departureAirportIata: undefined,
+    arrivalAirportIata: undefined,
+    layoverAirportIds: undefined,
+    departureToken: undefined,
+    slotNotice: null,
+    isOneStopFallback: false,
+    fareSource: 'manual',
+    priceInsightLevel: null,
+    selectedItineraryId: null,
+    roundTripFarePerPerson: 0,
+    flightHoursRT: defaults.flightHoursRT,
+    connectionHoursRT: defaults.connectionHoursRT,
+  };
+}
+
+function stripLegacyBudgetGroundFields(raw: Record<string, unknown>): Partial<FlyBudgetInputs> {
+  const copy = { ...raw };
+  delete copy.homeAccessMode;
+  delete copy.airportParkingDays;
+  delete copy.airportDailyParkingRate;
+  delete copy.homeAirportRideshareRT;
+  delete copy.destGroundMode;
+  delete copy.destRideshareTotal;
+  delete copy.dailyRentalRate;
+  delete copy.useNationalExecutive;
+  delete copy.rentalTaxesFees;
+  delete copy.rentalFuelUsd;
+  delete copy.destHotelDailyParking;
+  return copy as Partial<FlyBudgetInputs>;
+}
+
+function stripLegacyStandardGroundFields(raw: Record<string, unknown>): Partial<FlyStandardInputs> {
+  const copy = { ...raw };
+  delete copy.homeAccessMode;
+  delete copy.airportParkingDays;
+  delete copy.airportDailyParkingRate;
+  delete copy.homeAirportRideshareRT;
+  delete copy.destGroundMode;
+  delete copy.destRideshareTotal;
+  delete copy.dailyRentalRate;
+  delete copy.useNationalExecutive;
+  delete copy.rentalTaxesFees;
+  delete copy.rentalFuelUsd;
+  delete copy.destHotelDailyParking;
+  return copy as Partial<FlyStandardInputs>;
+}
+
+function resolveLegacyFlyGround(params: {
+  rawFlyGround?: Partial<FlyGroundInputs>;
+  rawTrip: Record<string, unknown>;
+  rawBudget?: Record<string, unknown>;
+  rawStandard?: Record<string, unknown>;
+  preferBudgetLegacy: boolean;
+  defaults: FlyGroundInputs;
+}): FlyGroundInputs {
+  const { rawFlyGround, rawTrip, rawBudget, rawStandard, preferBudgetLegacy, defaults } = params;
+
+  if (rawFlyGround && typeof rawFlyGround === 'object') {
+    return {
+      ...defaults,
+      ...rawFlyGround,
+      homeAccessMode: normalizeHomeAccessMode(
+        rawFlyGround.homeAccessMode ?? defaults.homeAccessMode,
+      ),
+      destGroundMode: normalizeDestGroundMode(
+        rawFlyGround.destGroundMode ?? defaults.destGroundMode,
+      ),
+    };
+  }
+
+  const primaryLegacy = preferBudgetLegacy
+    ? (rawBudget ?? rawStandard ?? {})
+    : (rawStandard ?? rawBudget ?? {});
+  const fallbackLegacy = preferBudgetLegacy ? (rawStandard ?? {}) : (rawBudget ?? {});
+
+  const pick = <K extends keyof FlyGroundInputs>(key: K): FlyGroundInputs[K] => {
+    if (primaryLegacy[key] !== undefined) return primaryLegacy[key] as FlyGroundInputs[K];
+    if (fallbackLegacy[key] !== undefined) return fallbackLegacy[key] as FlyGroundInputs[K];
+    return defaults[key];
+  };
+
+  // Replicate previous effective-mode resolution so legacy localStorage & snapshots keep identical totals
+  const rawColHome = normalizeHomeAccessMode(pick('homeAccessMode'));
+  const legacyTripParking = rawTrip.airportParkingMode;
+  const effectiveHomeAccessMode: AirportAccessMode =
+    rawColHome === 'parking' && legacyTripParking === 'dropoff' ? 'dropoff' : rawColHome;
+
+  const rawColDest = normalizeDestGroundMode(pick('destGroundMode'));
+  const legacyTripDest = rawTrip.destinationTransport;
+  let effectiveDestGroundMode: DestGroundMode = rawColDest;
+  if (rawColDest === 'family_pickup') {
+    if (legacyTripDest === 'rental_car' || legacyTripDest === 'rental') {
+      effectiveDestGroundMode = 'rental';
+    } else if (legacyTripDest === 'rideshare') {
+      effectiveDestGroundMode = 'rideshare';
+    }
+  }
+
+  return {
+    homeAccessMode: effectiveHomeAccessMode,
+    airportParkingDays: Number(pick('airportParkingDays')),
+    airportDailyParkingRate: Number(pick('airportDailyParkingRate')),
+    homeAirportRideshareRT: Number(pick('homeAirportRideshareRT')),
+    destGroundMode: effectiveDestGroundMode,
+    destRideshareTotal: Number(pick('destRideshareTotal')),
+    dailyRentalRate: Number(pick('dailyRentalRate')),
+    useNationalExecutive: Boolean(pick('useNationalExecutive')),
+    rentalTaxesFees: Number(pick('rentalTaxesFees')),
+    rentalFuelUsd: Number(pick('rentalFuelUsd')),
+    destHotelDailyParking: Number(pick('destHotelDailyParking')),
+  };
 }
 
 export function deriveTripNightsFromDates(startDate: string, endDate: string): number | null {
@@ -199,39 +439,41 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
   if (!raw || typeof raw !== 'object') {
     return defaults;
   }
-  const candidate = raw as Partial<OptimizerState>;
-  const rawTrip = (candidate.trip ?? {}) as Partial<TripBasics>;
-  const chosen =
-    candidate.chosenMode === 'drive' ||
-    candidate.chosenMode === 'fly_budget' ||
-    candidate.chosenMode === 'fly_standard'
-      ? candidate.chosenMode
-      : null;
+  const candidate = raw as Omit<Partial<OptimizerState>, 'chosenMode' | 'flyGround'> & {
+    chosenMode?: string | null;
+    flyGround?: Partial<FlyGroundInputs>;
+  };
+  const rawTripObj = ((candidate.trip ?? {}) as unknown) as Record<string, unknown>;
+  const rawTrip = { ...rawTripObj };
+  delete rawTrip.destinationTransport;
+  delete rawTrip.airportParkingMode;
 
-  const inferredDestTransport: DestinationTransportMode =
-    rawTrip.destinationTransport !== undefined
-      ? normalizeDestinationTransport(rawTrip.destinationTransport)
-      : candidate.flyStandard?.destGroundMode === 'rental'
-        ? 'rental_car'
-        : candidate.flyStandard?.destGroundMode === 'rideshare'
-          ? 'rideshare'
-          : defaults.trip.destinationTransport;
-
-  const inferredAirportParking: AirportParkingMode =
-    rawTrip.airportParkingMode !== undefined
-      ? normalizeAirportParkingMode(rawTrip.airportParkingMode)
-      : candidate.flyStandard?.homeAccessMode === 'dropoff'
-        ? 'dropoff'
-        : defaults.trip.airportParkingMode;
+  // Migrate legacy chosenMode ('fly_budget' | 'fly_standard') cleanly to top-level 'fly' + flightFareTier
+  const rawChosen = candidate.chosenMode;
+  let chosen: TopLevelTravelMode | null = null;
+  let flightFareTier: FlightFareTier = normalizeFlightFareTier(candidate.flightFareTier);
+  if (rawChosen === 'drive') {
+    chosen = 'drive';
+  } else if (rawChosen === 'fly') {
+    chosen = 'fly';
+  } else if (rawChosen === 'fly_budget') {
+    chosen = 'fly';
+    if (candidate.flightFareTier === undefined) {
+      flightFareTier = 'budget';
+    }
+  } else if (rawChosen === 'fly_standard') {
+    chosen = 'fly';
+    if (candidate.flightFareTier === undefined) {
+      flightFareTier = 'standard';
+    }
+  }
 
   const mergedTrip: TripBasics = {
     ...defaults.trip,
-    ...rawTrip,
+    ...(rawTrip as Partial<TripBasics>),
     travelers: normalizeTravelers(rawTrip.travelers ?? defaults.trip.travelers),
     maxStops: normalizeMaxStops(rawTrip.maxStops ?? defaults.trip.maxStops),
     lodgingMode: normalizeLodgingMode(rawTrip.lodgingMode ?? defaults.trip.lodgingMode),
-    destinationTransport: inferredDestTransport,
-    airportParkingMode: inferredAirportParking,
   };
 
   // Auto-roll stale past dates (e.g. from older localStorage snapshots) to today + 30 days
@@ -247,18 +489,30 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
 
   const activeMaxStops = normalizeMaxStops(mergedTrip.maxStops);
 
+  const rawBudgetObj = (candidate.flyBudget ?? undefined) as Record<string, unknown> | undefined;
+  const rawStandardObj = (candidate.flyStandard ?? undefined) as Record<string, unknown> | undefined;
+
+  const mergedFlyGround = resolveLegacyFlyGround({
+    rawFlyGround: candidate.flyGround,
+    rawTrip: rawTripObj,
+    rawBudget: rawBudgetObj,
+    rawStandard: rawStandardObj,
+    preferBudgetLegacy: rawChosen === 'fly_budget' || flightFareTier === 'budget',
+    defaults: defaults.flyGround,
+  });
+
   let mergedFlyBudget: FlyBudgetInputs = {
     ...defaults.flyBudget,
-    ...(candidate.flyBudget ?? {}),
+    ...(rawBudgetObj ? stripLegacyBudgetGroundFields(rawBudgetObj) : {}),
   };
   if (datesRolledForward && mergedFlyBudget.fareSource === 'live_serpapi') {
-    mergedFlyBudget = {
+    mergedFlyBudget = clearBudgetScheduleMetadata({
       ...mergedFlyBudget,
       fareSource: 'manual',
       selectedItineraryId: null,
       priceInsightLevel: null,
       slotNotice: null,
-    };
+    });
   }
   if (
     evaluateFlightSlotCap(mergedFlyBudget, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
@@ -271,7 +525,14 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
       stopsLabel: defaults.flyBudget.stopsLabel,
       stopsCount: null,
       oneWayDurationMinutes: null,
+      outboundDepartureTime: undefined,
+      outboundArrivalTime: undefined,
+      departureAirportIata: undefined,
+      arrivalAirportIata: undefined,
+      layoverAirportIds: undefined,
+      departureToken: undefined,
       slotNotice: null,
+      isOneStopFallback: false,
       fareSource: 'manual',
       priceInsightLevel: null,
       selectedItineraryId: null,
@@ -283,15 +544,16 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
 
   let mergedFlyStandard: FlyStandardInputs = {
     ...defaults.flyStandard,
-    ...(candidate.flyStandard ?? {}),
+    ...(rawStandardObj ? stripLegacyStandardGroundFields(rawStandardObj) : {}),
   };
   if (datesRolledForward && mergedFlyStandard.fareSource === 'live_serpapi') {
-    mergedFlyStandard = {
+    mergedFlyStandard = clearStandardScheduleMetadata({
       ...mergedFlyStandard,
       fareSource: 'manual',
       selectedItineraryId: null,
       priceInsightLevel: null,
-    };
+      slotNotice: null,
+    });
   }
   if (
     evaluateFlightSlotCap(mergedFlyStandard, activeMaxStops, DEFAULT_MAX_DURATION_MINUTES).violated
@@ -304,6 +566,14 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
       stopsLabel: defaults.flyStandard.stopsLabel,
       stopsCount: null,
       oneWayDurationMinutes: null,
+      outboundDepartureTime: undefined,
+      outboundArrivalTime: undefined,
+      departureAirportIata: undefined,
+      arrivalAirportIata: undefined,
+      layoverAirportIds: undefined,
+      departureToken: undefined,
+      slotNotice: null,
+      isOneStopFallback: false,
       fareSource: 'manual',
       priceInsightLevel: null,
       selectedItineraryId: null,
@@ -345,10 +615,12 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
   return {
     version: 2,
     chosenMode: chosen,
+    flightFareTier,
     wallet: { ...defaults.wallet, ...(candidate.wallet ?? {}) },
     trip: mergedTrip,
     assumptions: mergedAssumptions,
     drive: { ...defaults.drive, ...(candidate.drive ?? {}) },
+    flyGround: mergedFlyGround,
     flyBudget: mergedFlyBudget,
     flyStandard: mergedFlyStandard,
     hilton: mergedHilton,
@@ -496,16 +768,9 @@ export function applyTripPatch(prev: OptimizerState, patch: Partial<TripBasics>)
       patch.lodgingMode !== undefined
         ? normalizeLodgingMode(patch.lodgingMode)
         : normalizeLodgingMode(prev.trip.lodgingMode),
-    destinationTransport:
-      patch.destinationTransport !== undefined
-        ? normalizeDestinationTransport(patch.destinationTransport)
-        : normalizeDestinationTransport(prev.trip.destinationTransport),
-    airportParkingMode:
-      patch.airportParkingMode !== undefined
-        ? normalizeAirportParkingMode(patch.airportParkingMode)
-        : normalizeAirportParkingMode(prev.trip.airportParkingMode),
   };
 
+  let nextFlyGround = prev.flyGround;
   let nextFlyBudget = prev.flyBudget;
   let nextFlyStandard = prev.flyStandard;
 
@@ -533,29 +798,31 @@ export function applyTripPatch(prev: OptimizerState, patch: Partial<TripBasics>)
     const prevDefaultDays = prev.trip.nights + 1;
     const nextDefaultDays = Math.max(1, Math.round(nextTrip.nights)) + 1;
     if (
-      prev.flyBudget.airportParkingDays === prevDefaultDays ||
-      prev.flyBudget.airportParkingDays === prev.trip.nights
+      prev.flyGround.airportParkingDays === prevDefaultDays ||
+      prev.flyGround.airportParkingDays === prev.trip.nights
     ) {
-      nextFlyBudget = { ...nextFlyBudget, airportParkingDays: nextDefaultDays };
-    }
-    if (
-      prev.flyStandard.airportParkingDays === prevDefaultDays ||
-      prev.flyStandard.airportParkingDays === prev.trip.nights
-    ) {
-      nextFlyStandard = { ...nextFlyStandard, airportParkingDays: nextDefaultDays };
+      nextFlyGround = { ...nextFlyGround, airportParkingDays: nextDefaultDays };
     }
   }
 
-  if (patch.destinationTransport !== undefined) {
-    const mappedGround = mapDestinationTransportToDestGround(nextTrip.destinationTransport);
-    nextFlyBudget = { ...nextFlyBudget, destGroundMode: mappedGround };
-    nextFlyStandard = { ...nextFlyStandard, destGroundMode: mappedGround };
-  }
+  const prevOriginIata = (prev.trip.originAirportIata ?? '').trim().toUpperCase();
+  const prevDestIata = (prev.trip.destAirportIata ?? '').trim().toUpperCase();
+  const nextOriginIata = (nextTrip.originAirportIata ?? '').trim().toUpperCase();
+  const nextDestIata = (nextTrip.destAirportIata ?? '').trim().toUpperCase();
+  const airportChanged =
+    (patch.originAirportIata !== undefined && nextOriginIata !== prevOriginIata) ||
+    (patch.destAirportIata !== undefined && nextDestIata !== prevDestIata);
 
-  if (patch.airportParkingMode !== undefined) {
-    const mappedHome = mapAirportParkingToHomeAccess(nextTrip.airportParkingMode);
-    nextFlyBudget = { ...nextFlyBudget, homeAccessMode: mappedHome };
-    nextFlyStandard = { ...nextFlyStandard, homeAccessMode: mappedHome };
+  const datesChanged =
+    nextTrip.startDate !== prev.trip.startDate || nextTrip.endDate !== prev.trip.endDate;
+
+  if (airportChanged) {
+    const defaults = createDefaultOptimizerState();
+    nextFlyBudget = resetLiveFlightBudgetSlot(nextFlyBudget, defaults.flyBudget);
+    nextFlyStandard = resetLiveFlightStandardSlot(nextFlyStandard, defaults.flyStandard);
+  } else if (datesChanged) {
+    nextFlyBudget = clearBudgetScheduleMetadata(nextFlyBudget);
+    nextFlyStandard = clearStandardScheduleMetadata(nextFlyStandard);
   }
 
   if (
@@ -570,8 +837,30 @@ export function applyTripPatch(prev: OptimizerState, patch: Partial<TripBasics>)
   return {
     ...prev,
     trip: nextTrip,
+    flyGround: nextFlyGround,
     flyBudget: nextFlyBudget,
     flyStandard: nextFlyStandard,
+  };
+}
+
+export function applyFlyGroundPatch(
+  prev: OptimizerState,
+  patch: Partial<FlyGroundInputs>,
+): OptimizerState {
+  return {
+    ...prev,
+    flyGround: {
+      ...prev.flyGround,
+      ...patch,
+      homeAccessMode:
+        patch.homeAccessMode !== undefined
+          ? normalizeHomeAccessMode(patch.homeAccessMode)
+          : prev.flyGround.homeAccessMode,
+      destGroundMode:
+        patch.destGroundMode !== undefined
+          ? normalizeDestGroundMode(patch.destGroundMode)
+          : prev.flyGround.destGroundMode,
+    },
   };
 }
 
@@ -596,36 +885,16 @@ export function swapTripRoute(prev: OptimizerState): OptimizerState {
     destAirportIata: prev.trip.originAirportIata,
   };
 
-  // Clear stale live SerpApi itinerary IDs from the reversed direction so cached reversed flights
-  // can rehydrate cleanly (0 SerpApi credits) while preserving any manual fare entries.
-  const nextFlyBudget: FlyBudgetInputs =
-    prev.flyBudget.fareSource === 'live_serpapi'
-      ? {
-          ...prev.flyBudget,
-          fareSource: 'manual',
-          selectedItineraryId: null,
-          priceInsightLevel: null,
-          slotNotice: null,
-          flightNumbersLabel: undefined,
-          roundTripFarePerPerson: 0,
-        }
-      : prev.flyBudget;
-
-  const nextFlyStandard: FlyStandardInputs =
-    prev.flyStandard.fareSource === 'live_serpapi'
-      ? {
-          ...prev.flyStandard,
-          fareSource: 'manual',
-          selectedItineraryId: null,
-          priceInsightLevel: null,
-          flightNumbersLabel: undefined,
-          roundTripFarePerPerson: 0,
-        }
-      : prev.flyStandard;
+  // Clear stale live SerpApi slots from the reversed direction while keeping state.flyGround
+  // and any manual fare entries intact.
+  const defaults = createDefaultOptimizerState();
+  const nextFlyBudget = resetLiveFlightBudgetSlot(prev.flyBudget, defaults.flyBudget);
+  const nextFlyStandard = resetLiveFlightStandardSlot(prev.flyStandard, defaults.flyStandard);
 
   return {
     ...prev,
     trip: nextTrip,
+    flyGround: prev.flyGround,
     flyBudget: nextFlyBudget,
     flyStandard: nextFlyStandard,
   };
@@ -642,17 +911,24 @@ export function useOptimizerState() {
     }
   }, [state]);
 
-  const setChosenMode = (mode: TravelModeId | null) => {
+  const setChosenMode = (mode: TopLevelTravelMode | null) => {
     setState((prev) => ({
       ...prev,
       chosenMode: prev.chosenMode === mode ? null : mode,
     }));
   };
 
-  const selectChosenMode = (mode: TravelModeId) => {
+  const selectChosenMode = (mode: TopLevelTravelMode) => {
     setState((prev) => ({
       ...prev,
       chosenMode: mode,
+    }));
+  };
+
+  const setFlightFareTier = (tier: FlightFareTier) => {
+    setState((prev) => ({
+      ...prev,
+      flightFareTier: normalizeFlightFareTier(tier),
     }));
   };
 
@@ -717,22 +993,38 @@ export function useOptimizerState() {
     }));
   };
 
+  const updateFlyGround = (patch: Partial<FlyGroundInputs>) => {
+    setState((prev) => applyFlyGroundPatch(prev, patch));
+  };
+
+  const clearLiveFlightSlots = () => {
+    setState((prev) => {
+      const defaults = createDefaultOptimizerState();
+      return {
+        ...prev,
+        flyBudget: resetLiveFlightBudgetSlot(prev.flyBudget, defaults.flyBudget),
+        flyStandard: resetLiveFlightStandardSlot(prev.flyStandard, defaults.flyStandard),
+      };
+    });
+  };
+
   const updateFlyBudget = (patch: Partial<FlyBudgetInputs>) => {
     setState((prev) => {
-      const next = { ...prev.flyBudget, ...patch };
+      const next: FlyBudgetInputs = { ...prev.flyBudget, ...patch };
       if (patch.fareSource === 'manual') {
-        if (patch.slotNotice === undefined) {
-          next.slotNotice = null;
-        }
-        if (patch.stopsCount === undefined) {
-          next.stopsCount = null;
-        }
-        if (patch.oneWayDurationMinutes === undefined) {
-          next.oneWayDurationMinutes = null;
-        }
-        if (patch.isOneStopFallback === undefined) {
-          next.isOneStopFallback = false;
-        }
+        if (patch.slotNotice === undefined) next.slotNotice = null;
+        if (patch.stopsCount === undefined) next.stopsCount = null;
+        if (patch.oneWayDurationMinutes === undefined) next.oneWayDurationMinutes = null;
+        if (patch.isOneStopFallback === undefined) next.isOneStopFallback = false;
+        if (patch.selectedItineraryId === undefined) next.selectedItineraryId = null;
+        if (patch.priceInsightLevel === undefined) next.priceInsightLevel = null;
+        if (patch.flightNumbersLabel === undefined) next.flightNumbersLabel = undefined;
+        if (patch.outboundDepartureTime === undefined) next.outboundDepartureTime = undefined;
+        if (patch.outboundArrivalTime === undefined) next.outboundArrivalTime = undefined;
+        if (patch.departureAirportIata === undefined) next.departureAirportIata = undefined;
+        if (patch.arrivalAirportIata === undefined) next.arrivalAirportIata = undefined;
+        if (patch.layoverAirportIds === undefined) next.layoverAirportIds = undefined;
+        if (patch.departureToken === undefined) next.departureToken = undefined;
       }
       if (patch.carrierId && patch.carrierId !== prev.flyBudget.carrierId) {
         const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
@@ -756,17 +1048,21 @@ export function useOptimizerState() {
 
   const updateFlyStandard = (patch: Partial<FlyStandardInputs>) => {
     setState((prev) => {
-      const next = { ...prev.flyStandard, ...patch };
+      const next: FlyStandardInputs = { ...prev.flyStandard, ...patch };
       if (patch.fareSource === 'manual') {
-        if (patch.stopsCount === undefined) {
-          next.stopsCount = null;
-        }
-        if (patch.oneWayDurationMinutes === undefined) {
-          next.oneWayDurationMinutes = null;
-        }
-        if (patch.isOneStopFallback === undefined) {
-          next.isOneStopFallback = false;
-        }
+        if (patch.slotNotice === undefined) next.slotNotice = null;
+        if (patch.stopsCount === undefined) next.stopsCount = null;
+        if (patch.oneWayDurationMinutes === undefined) next.oneWayDurationMinutes = null;
+        if (patch.isOneStopFallback === undefined) next.isOneStopFallback = false;
+        if (patch.selectedItineraryId === undefined) next.selectedItineraryId = null;
+        if (patch.priceInsightLevel === undefined) next.priceInsightLevel = null;
+        if (patch.flightNumbersLabel === undefined) next.flightNumbersLabel = undefined;
+        if (patch.outboundDepartureTime === undefined) next.outboundDepartureTime = undefined;
+        if (patch.outboundArrivalTime === undefined) next.outboundArrivalTime = undefined;
+        if (patch.departureAirportIata === undefined) next.departureAirportIata = undefined;
+        if (patch.arrivalAirportIata === undefined) next.arrivalAirportIata = undefined;
+        if (patch.layoverAirportIds === undefined) next.layoverAirportIds = undefined;
+        if (patch.departureToken === undefined) next.departureToken = undefined;
       }
       if (patch.carrierId && patch.carrierId !== prev.flyStandard.carrierId) {
         const prof = getAirlineFeeProfile(patch.carrierId as CarrierId);
@@ -787,6 +1083,8 @@ export function useOptimizerState() {
     options?: { slotNotice?: string | null; isOneStopFallback?: boolean },
   ) => {
     const prof = getAirlineFeeProfile(itinerary.carrierId);
+    const depIata = itinerary.departureAirportIata ?? itinerary.departureAirportId;
+    const arrIata = itinerary.arrivalAirportIata ?? itinerary.arrivalAirportId;
     if (bucket === 'budget') {
       updateFlyBudget({
         carrierId: itinerary.carrierId,
@@ -795,6 +1093,12 @@ export function useOptimizerState() {
         stopsLabel: itinerary.stopsLabel,
         stopsCount: itinerary.stops,
         oneWayDurationMinutes: itinerary.oneWayDurationMinutes,
+        outboundDepartureTime: itinerary.outboundDepartureTime,
+        outboundArrivalTime: itinerary.outboundArrivalTime,
+        departureAirportIata: depIata,
+        arrivalAirportIata: arrIata,
+        layoverAirportIds: itinerary.layoverAirportIds,
+        departureToken: itinerary.departureToken,
         slotNotice: options?.slotNotice ?? null,
         isOneStopFallback: Boolean(options?.isOneStopFallback),
         fareSource: 'live_serpapi',
@@ -818,6 +1122,12 @@ export function useOptimizerState() {
         stopsLabel: itinerary.stopsLabel,
         stopsCount: itinerary.stops,
         oneWayDurationMinutes: itinerary.oneWayDurationMinutes,
+        outboundDepartureTime: itinerary.outboundDepartureTime,
+        outboundArrivalTime: itinerary.outboundArrivalTime,
+        departureAirportIata: depIata,
+        arrivalAirportIata: arrIata,
+        layoverAirportIds: itinerary.layoverAirportIds,
+        departureToken: itinerary.departureToken,
         isOneStopFallback: Boolean(options?.isOneStopFallback),
         fareSource: 'live_serpapi',
         priceInsightLevel: itinerary.priceLevel ?? null,
@@ -1001,11 +1311,14 @@ export function useOptimizerState() {
     state,
     setChosenMode,
     selectChosenMode,
+    setFlightFareTier,
     updateWallet,
     updateTrip,
     swapRoute,
     updateAssumptions,
     updateDrive,
+    updateFlyGround,
+    clearLiveFlightSlots,
     updateFlyBudget,
     updateFlyStandard,
     applyLiveFlightItinerary,
@@ -1021,82 +1334,68 @@ export function useOptimizerState() {
 }
 
 export function buildCsvExport(state: OptimizerState, results: OptimizerResults): string {
+  const driveCol = results.columns.drive;
+  const flyCol = getActiveFlyColumn(state, results);
+  const tierLabel = getActiveFlightTierLabel(state.flightFareTier);
+  const flyUnavailable = !isFlightColumnPriced(flyCol);
+  const flyPlaceholder = flyCol.noMatchingFlightsLabel ?? 'Enter airfare or refresh';
+
   const rows: string[][] = [
-    ['Metric', 'Drive', 'Fly Budget', 'Fly Standard'],
+    ['Metric', 'Drive', `Fly (${tierLabel})`],
     [
       'Route / Carrier',
-      results.columns.drive.carrierSummaryLabel,
-      results.columns.fly_budget.carrierSummaryLabel,
-      results.columns.fly_standard.carrierSummaryLabel,
+      driveCol.carrierSummaryLabel,
+      flyUnavailable ? flyPlaceholder : flyCol.carrierSummaryLabel,
     ],
     [
       'Personal Selection',
       state.chosenMode === 'drive' ? 'Chosen' : 'Not Selected',
-      state.chosenMode === 'fly_budget' ? 'Chosen' : 'Not Selected',
-      state.chosenMode === 'fly_standard' ? 'Chosen' : 'Not Selected',
+      state.chosenMode === 'fly' ? 'Chosen' : 'Not Selected',
     ],
     [
       'Transport Subtotal (USD)',
-      results.columns.drive.transportSubtotalUsd.toFixed(2),
-      results.columns.fly_budget.transportSubtotalUsd.toFixed(2),
-      results.columns.fly_standard.transportSubtotalUsd.toFixed(2),
+      driveCol.transportSubtotalUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.transportSubtotalUsd.toFixed(2),
     ],
     [
-      'Hotel Gross Cash (USD)',
-      results.columns.drive.hotelGrossCashUsd.toFixed(2),
-      results.columns.fly_budget.hotelGrossCashUsd.toFixed(2),
-      results.columns.fly_standard.hotelGrossCashUsd.toFixed(2),
+      'Hotel Cash After Surpass Credit (USD)',
+      driveCol.hotelCashAfterCreditUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.hotelCashAfterCreditUsd.toFixed(2),
     ],
     [
-      'Gross Cash Out-of-Pocket (USD)',
-      results.columns.drive.grossCashOutOfPocketUsd.toFixed(2),
-      results.columns.fly_budget.grossCashOutOfPocketUsd.toFixed(2),
-      results.columns.fly_standard.grossCashOutOfPocketUsd.toFixed(2),
+      'Total Cash Out-of-Pocket (USD)',
+      driveCol.postCreditCashOutOfPocketUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.postCreditCashOutOfPocketUsd.toFixed(2),
     ],
     [
-      'Surpass & F&B Credits Applied (USD)',
-      (
-        results.columns.drive.surpassCreditAppliedUsd +
-        results.columns.drive.fnbCashOffsetAppliedUsd
-      ).toFixed(2),
-      (
-        results.columns.fly_budget.surpassCreditAppliedUsd +
-        results.columns.fly_budget.fnbCashOffsetAppliedUsd
-      ).toFixed(2),
-      (
-        results.columns.fly_standard.surpassCreditAppliedUsd +
-        results.columns.fly_standard.fnbCashOffsetAppliedUsd
-      ).toFixed(2),
+      'Points Redeemed Value (USD)',
+      driveCol.pointsRedeemedValueUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.pointsRedeemedValueUsd.toFixed(2),
     ],
     [
-      'Post-Credit Cash Out-of-Pocket (USD)',
-      results.columns.drive.postCreditCashOutOfPocketUsd.toFixed(2),
-      results.columns.fly_budget.postCreditCashOutOfPocketUsd.toFixed(2),
-      results.columns.fly_standard.postCreditCashOutOfPocketUsd.toFixed(2),
+      'MyWay F&B Dining Perk (USD)',
+      driveCol.fnbCreditValueUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.fnbCreditValueUsd.toFixed(2),
     ],
     [
       'Points Earned',
-      String(results.columns.drive.totalPointsEarned),
-      String(results.columns.fly_budget.totalPointsEarned),
-      String(results.columns.fly_standard.totalPointsEarned),
+      String(driveCol.totalPointsEarned),
+      flyUnavailable ? '' : String(flyCol.totalPointsEarned),
     ],
     [
       'Points Earned Value (USD)',
-      results.columns.drive.totalPointsEarnedValueUsd.toFixed(2),
-      results.columns.fly_budget.totalPointsEarnedValueUsd.toFixed(2),
-      results.columns.fly_standard.totalPointsEarnedValueUsd.toFixed(2),
+      driveCol.totalPointsEarnedValueUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.totalPointsEarnedValueUsd.toFixed(2),
     ],
     [
-      'Net Effective Cost (USD)',
-      results.columns.drive.netEffectiveCostUsd.toFixed(2),
-      results.columns.fly_budget.netEffectiveCostUsd.toFixed(2),
-      results.columns.fly_standard.netEffectiveCostUsd.toFixed(2),
+      'Total Effective Trip Cost (USD)',
+      driveCol.netEffectiveCostUsd.toFixed(2),
+      flyUnavailable ? '' : flyCol.netEffectiveCostUsd.toFixed(2),
     ],
     [
       'Door-to-Door Travel Hours',
-      results.columns.drive.totalTravelHours.toFixed(2),
-      results.columns.fly_budget.totalTravelHours.toFixed(2),
-      results.columns.fly_standard.totalTravelHours.toFixed(2),
+      driveCol.totalTravelHours.toFixed(2),
+      flyUnavailable ? '' : flyCol.totalTravelHours.toFixed(2),
     ],
   ];
 
@@ -1107,17 +1406,30 @@ export function buildCsvExport(state: OptimizerState, results: OptimizerResults)
 
 export function buildTextSummary(state: OptimizerState, results: OptimizerResults): string {
   const hotel = results.hotel;
-  const selection = resolveFlightTierSelection(results, state.chosenMode);
-  const chosenLabel = state.chosenMode
-    ? results.columns[state.chosenMode].label
-    : selection.effectiveSelectedMode
-      ? `${results.columns[selection.effectiveSelectedMode].label} (Lower Net Default)`
-      : 'None selected';
+  const driveCol = results.columns.drive;
+  const flyCol = getActiveFlyColumn(state, results);
+  const tierLabel = getActiveFlightTierLabel(state.flightFareTier);
+  const chosenLabel =
+    state.chosenMode === 'drive'
+      ? 'Drive'
+      : state.chosenMode === 'fly'
+        ? `Fly (${tierLabel})`
+        : 'None selected';
 
   const originDisplay = formatPlaceDisplay(state.trip.origin) || state.trip.origin;
   const destDisplay = formatPlaceDisplay(state.trip.destination) || state.trip.destination;
   const takeaways = buildAnalyticalTakeaways(state, results);
   const isFamilyStay = state.trip.lodgingMode === 'family';
+
+  const activeFlySlot =
+    state.flightFareTier === 'budget' ? state.flyBudget : state.flyStandard;
+  const scheduleLine =
+    flyCol.itineraryScheduleLine ??
+    formatFlightSlotScheduleLine(
+      activeFlySlot,
+      state.trip.originAirportIata,
+      state.trip.destAirportIata,
+    );
 
   const takeawayLines = isFamilyStay
     ? [
@@ -1134,33 +1446,43 @@ export function buildTextSummary(state: OptimizerState, results: OptimizerResult
         ...(takeaways.timeTradeoffGutCheckLine ? [`   ${takeaways.timeTradeoffGutCheckLine}`] : []),
       ];
 
+  const formatColSummary = (col: TravelModeResult, label: string): string => {
+    if (col.noMatchingFlightsLabel) {
+      return `${label}: ${col.noMatchingFlightsLabel}`;
+    }
+    if (col.isUnpricedFlight) {
+      return `${label}: Enter airfare or refresh`;
+    }
+    const timeLabel =
+      col.mode === 'drive'
+        ? `${formatHours(col.totalTravelHours)} RT`
+        : `${formatHours(col.totalTravelHours)} RT door-to-door`;
+    const perPersonPart =
+      state.trip.travelers === 2 ? ` (${formatUsd(col.netEffectiveCostUsd / 2)}/ea)` : '';
+    return `${label} (${col.carrierSummaryLabel}): Cash Out-of-Pocket ${formatUsd(col.postCreditCashOutOfPocketUsd, 2)} | Effective Trip Cost ${formatUsd(col.netEffectiveCostUsd, 2)}${perPersonPart} | ${formatPoints(col.totalPointsEarned)} | ${timeLabel}`;
+  };
+
+  const lodgingSummaryLine = isFamilyStay
+    ? 'Lodging: Staying with Family ($0)'
+    : state.hilton.bookingMode === 'points'
+      ? `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (Points Stay: ${formatPoints(hotel.activeStay.totalPointsRedeemed)} ≈ ${formatUsd(hotel.activeStay.pointsRedeemedValueUsd, 0)} @ ${formatCpp(state.assumptions.pointValuationUsd)}) | Effective Tier: ${hotel.effectiveTier.name}`
+      : `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`;
+
   const lines = [
     `=== ${state.trip.tripName} (${originDisplay} -> ${destDisplay}) ===`,
     `Party: ${state.trip.travelers} adult(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT${
       isFamilyStay ? '' : ` | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`
     }`,
     `Selection: ${chosenLabel}`,
-    isFamilyStay
-      ? 'Lodging: Staying with Family ($0)'
-      : `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`,
+    lodgingSummaryLine,
+    ...(scheduleLine ? [`Outbound Flight: ${scheduleLine}`, `Return Flight: ${RETURN_FLIGHT_TIMES_FALLBACK}`] : []),
     '',
     '--- Analytical Takeaways ---',
     ...takeawayLines,
     '',
     '--- Side-by-Side Comparison (RT Totals) ---',
-    ...results.columnOrder.map((col) => {
-      const timeLabel =
-        col.mode === 'drive'
-          ? `${formatHours(col.totalTravelHours)} RT`
-          : `${formatHours(col.totalTravelHours)} RT door-to-door`;
-      const perPersonPart =
-        state.trip.travelers === 2 && !col.noMatchingFlightsLabel
-          ? ` (${formatUsd(col.netEffectiveCostUsd / 2)}/ea)`
-          : '';
-      return col.noMatchingFlightsLabel
-        ? `${col.label}: ${col.noMatchingFlightsLabel}`
-        : `${col.label} (${col.carrierSummaryLabel}): Gross Cash ${formatUsd(col.grossCashOutOfPocketUsd, 2)} | Post-Credit Cash ${formatUsd(col.postCreditCashOutOfPocketUsd, 2)} | Net Effective ${formatUsd(col.netEffectiveCostUsd, 2)}${perPersonPart} | ${formatPoints(col.totalPointsEarned)} | ${timeLabel}`;
-    }),
+    formatColSummary(driveCol, 'Drive'),
+    formatColSummary(flyCol, `Fly (${tierLabel})`),
   ];
 
   return lines.join('\n');
