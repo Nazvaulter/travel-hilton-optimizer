@@ -26,8 +26,8 @@ import {
 } from '../utils/formatters';
 import { matchHiltonProperty } from '../utils/hiltonPropertyMatcher';
 import { buildAnalyticalTakeaways } from '../utils/summaryTakeaways';
-import { buildTimeTradeoffRow, findLowestNetColumn } from '../utils/timeContext';
 import { StepNavFooter } from './StepNavFooter';
+import { TimeTradeoffInfographic } from './TimeTradeoffInfographic';
 
 interface Tab4DecisionSummaryProps {
   state: OptimizerState;
@@ -464,92 +464,8 @@ export function Tab4DecisionSummary({
         </div>
       </section>
 
-      {/* Compact 2-Row Time Trade-Off Card */}
-      <section className="paper-panel" aria-label="Time Trade-Off Summary">
-        <div className="time-tradeoff-head">
-          <span className="section-eyebrow" style={{ marginBottom: 0 }}>
-            Time Trade-Off (Drive vs. Fly)
-          </span>
-          <span className="field-hint tabular-nums">
-            Benchmarked against a {state.trip.nights}-night stay ({state.trip.nights * 24} hrs)
-          </span>
-        </div>
-
-        <div className="time-tradeoff-list tabular-nums">
-          {(() => {
-            const pairCols = flyUnavailable ? [driveCol] : [driveCol, flyCol];
-            const lowestNetCol = findLowestNetColumn(pairCols);
-            const driveRow = buildTimeTradeoffRow(
-              driveCol,
-              lowestNetCol,
-              driveCol,
-              state.trip.nights,
-            );
-            return (
-              <>
-                <div className="time-tradeoff-row">
-                  <div className="time-tradeoff-mode">
-                    <strong>DRIVE</strong>
-                    <span className="time-tradeoff-hours">
-                      {driveRow.roundTripLabel} RT ({driveRow.eachWayLabel}) ·{' '}
-                      {driveRow.stayShareLabel}
-                      {state.drive.includeEnRouteStop
-                        ? ' · + 2 overnight stops (driving/rest hrs only)'
-                        : ''}
-                    </span>
-                  </div>
-                  <div
-                    className={`time-tradeoff-desc ${
-                      !flyUnavailable && driveRow.isLowestNet ? 'text-savings' : ''
-                    }`}
-                  >
-                    {flyUnavailable
-                      ? `Drive baseline (${formatUsd(driveCol.netEffectiveCostUsd)} effective)`
-                      : driveRow.plainEnglishTradeoff}
-                  </div>
-                </div>
-
-                {flyUnavailable ? (
-                  <div className="time-tradeoff-row">
-                    <div className="time-tradeoff-mode">
-                      <strong>FLY ({tierLabel})</strong>
-                      <span className="time-tradeoff-hours">—</span>
-                    </div>
-                    <div className="time-tradeoff-desc">{flyUnavailableMsg}</div>
-                  </div>
-                ) : (
-                  (() => {
-                    const flyRow = buildTimeTradeoffRow(
-                      flyCol,
-                      lowestNetCol,
-                      driveCol,
-                      state.trip.nights,
-                    );
-                    return (
-                      <div className="time-tradeoff-row">
-                        <div className="time-tradeoff-mode">
-                          <strong>FLY ({tierLabel})</strong>
-                          <span className="time-tradeoff-hours">
-                            {flyRow.roundTripLabel} RT ({flyRow.eachWayLabel}) ·{' '}
-                            {flyRow.stayShareLabel}
-                          </span>
-                        </div>
-                        <div
-                          className={`time-tradeoff-desc ${
-                            flyRow.isLowestNet ? 'text-savings' : ''
-                          }`}
-                        >
-                          {flyRow.plainEnglishTradeoff}
-                        </div>
-                      </div>
-                    );
-                  })()
-                )}
-              </>
-            );
-          })()}
-        </div>
-      </section>
+      {/* Dynamic Time Trade-Off Infographic */}
+      <TimeTradeoffInfographic state={state} results={results} takeaways={takeaways} />
 
       {/* Clean 2-Column NYT Side-by-Side Table: DRIVE | FLY */}
       <section className="sub-section">

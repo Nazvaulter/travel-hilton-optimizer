@@ -91,3 +91,20 @@ export function formatPlaceDisplay(raw: string | undefined | null): string {
     .filter(Boolean)
     .join(', ');
 }
+
+export function formatTransportReceiptHeader(
+  mode: 'drive' | 'fly_budget' | 'fly_standard',
+  tierLabel: string,
+): string {
+  return mode === 'drive'
+    ? '1. Transport — Drive'
+    : `1. Transport — Fly (${tierLabel})`;
+}
+
+export function formatReceiptPointsEarnNote(line: {
+  pointsEarned: number;
+  surpassMultiplierLabel?: string;
+}): string {
+  if (!line.surpassMultiplierLabel || line.pointsEarned <= 0) return '';
+  return `Earns ${formatPoints(line.pointsEarned)} (${line.surpassMultiplierLabel})`;
+}
