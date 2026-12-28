@@ -39,6 +39,34 @@ interface Tab4DecisionSummaryProps {
   onGoToTab: (tab: TabId) => void;
 }
 
+const MONTH_DAY_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
+
+function formatTripDateRange(startDate?: string, endDate?: string): string | null {
+  if (!startDate || !endDate) return null;
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    return `${startDate}–${endDate}`;
+  }
+  const s = new Date(startMs);
+  const e = new Date(endMs);
+  const sy = s.getUTCFullYear();
+  const ey = e.getUTCFullYear();
+  const sm = s.getUTCMonth();
+  const em = e.getUTCMonth();
+  if (sy === ey && sm === em) {
+    return `${MONTH_DAY_FMT.format(s)}–${e.getUTCDate()}, ${ey}`;
+  }
+  if (sy === ey) {
+    return `${MONTH_DAY_FMT.format(s)} – ${MONTH_DAY_FMT.format(e)}, ${ey}`;
+  }
+  return `${MONTH_DAY_FMT.format(s)}, ${sy} – ${MONTH_DAY_FMT.format(e)}, ${ey}`;
+}
+
 function downloadBlob(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -138,17 +166,19 @@ export function Tab4DecisionSummary({
 
   const flightsSourceShort =
     activeSlotHasLiveFare && flightsDataMatchesActivePair
-      ? `${flightsData?.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS`
+      ? `${flightsData?.cached ? 'Cached' : 'Live'} · Google Flights`
       : activeSlotHasLiveFare
-        ? 'LIVE · GOOGLE FLIGHTS'
-        : 'MANUAL · ENTER LIVE FARE';
+        ? 'Live · Google Flights'
+        : 'Manual fare';
 
   const hotelSourceShort =
     hotelsData?.status === 'ok' || state.hilton.rateSource === 'live_serpapi'
-      ? 'LIVE · GOOGLE HOTELS'
+      ? 'Live · Google Hotels'
       : state.hilton.rateSource === 'brand_tier_estimate'
-        ? 'ESTIMATED · BRAND AVG'
-        : 'MANUAL RATE';
+        ? 'Estimated · Brand avg'
+        : 'Manual rate';
+
+  const tripDateRangeDisplay = formatTripDateRange(state.trip.startDate, state.trip.endDate);
 
   const activeBreakEvenFare =
     flightFareTier === 'budget'
@@ -205,6 +235,7 @@ export function Tab4DecisionSummary({
             {originDisplay} to {destinationDisplay}
           </h2>
           <p className="section-deck tabular-nums">
+            {tripDateRangeDisplay ? `${tripDateRangeDisplay} · ` : ''}
             {state.trip.travelers}{' '}
             {state.trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} ·{' '}
             {state.trip.nights} {state.trip.nights === 1 ? 'night' : 'nights'} ·{' '}
@@ -350,11 +381,11 @@ export function Tab4DecisionSummary({
           </li>
         </ol>
 
-        <div className="math-drawer-wrap no-print">
+        <div className={`math-drawer-wrap ${showMathDrawer ? '' : 'no-print'}`}>
           <button
             id="btn-toggle-summary-math"
             type="button"
-            className="disclosure-btn math-drawer-toggle"
+            className="disclosure-btn math-drawer-toggle no-print"
             aria-expanded={showMathDrawer}
             onClick={() => setShowMathDrawer((prev) => !prev)}
           >
@@ -394,9 +425,9 @@ export function Tab4DecisionSummary({
                       <strong>{hotel.multipliers.surpassPerDollar}x</strong> Surpass direct (total
                       hotel card charge) ={' '}
                       <strong>{hotel.multipliers.totalPerDollar}x cash stack</strong>. Redemption
-                      yield: <strong>{formatCpp(hotel.headlineCppUsd)}</strong> headline CPP /{' '}
-                      <strong>{formatCpp(hotel.trueNetCppUsd)}</strong> true net CPP (after
-                      forgone cash-stay points and credits).
+                      yield: <strong>{formatCpp(hotel.headlineCppUsd)}</strong> headline value
+                      (cents per point, CPP) / <strong>{formatCpp(hotel.trueNetCppUsd)}</strong>{' '}
+                      true net CPP (after forgone cash-stay points and credits).
                       {hotel.resortFeeSavingsOnPointsUsd > 0
                         ? ` Points stay waives ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in resort fees.`
                         : ''}

@@ -764,7 +764,7 @@ export function App() {
     if (!liveOkZeroMatch) return rawResults;
 
     const noMatchMsg = formatNoMatchingFlightsLabel(maxStops);
-    const capTag = `${formatMaxStopsLabel(maxStops).toUpperCase()} CAP`;
+    const capTag = `${formatMaxStopsLabel(maxStops)} cap`;
 
     const nextBudget =
       state.flyBudget.fareSource === 'live_serpapi' && !rawResults.columns.fly_budget.noMatchingFlightsLabel

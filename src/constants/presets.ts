@@ -125,7 +125,7 @@ export function createDefaultOptimizerState(now: Date = new Date()): OptimizerSt
       carrierId: 'allegiant',
       carrierLabel: 'Allegiant Air',
       flightNumbersLabel: undefined,
-      stopsLabel: 'Nonstop / ULCC',
+      stopsLabel: 'Nonstop · Budget airline',
       slotNotice: null,
       fareSource: 'manual',
       priceInsightLevel: null,

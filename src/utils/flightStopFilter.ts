@@ -55,8 +55,8 @@ export function normalizeMaxDurationMinutes(raw: unknown): number {
 
 export function formatMaxStopsLabel(maxStops: MaxStopsOption): string {
   if (maxStops === 0) return 'Nonstop';
-  if (maxStops === 2) return '<=2 stops';
-  return '<=1 stop';
+  if (maxStops === 2) return '2 stops max';
+  return '1 stop max';
 }
 
 export function formatNoMatchingFlightsLabel(maxStops: MaxStopsOption): string {
@@ -197,7 +197,7 @@ export function resolveBudgetSlotNotice(
     Math.abs(flyBudget.roundTripFarePerPerson - flyStandard.roundTripFarePerPerson) < 0.01;
 
   if (bothLive && !ULCC_CARRIER_IDS.has(flyBudget.carrierId) && (sameItineraryId || sameFlightAttributes)) {
-    return `Same flight · no ULCC ${capLabel}`;
+    return `Same flight · no budget airline (${capLabel})`;
   }
 
   if (flyBudget.fareSource === 'live_serpapi' && flyBudget.slotNotice) {
@@ -351,11 +351,11 @@ export function selectBudgetAndStandardSlots(
       ...legacySorted.filter((item) => !isSameFlightItinerary(item, distinctNonstop)),
     ];
     isDuplicateFlight = false;
-    budgetSlotNotice = `No ULCC at ${capLabel} — showing next lowest`;
+    budgetSlotNotice = `No budget airline at ${capLabel} — showing next lowest`;
   } else {
     orderedStandard = [...legacySorted];
     isDuplicateFlight = true;
-    budgetSlotNotice = `Same flight · no ULCC ${capLabel}`;
+    budgetSlotNotice = `Same flight · no budget airline (${capLabel})`;
   }
 
   const standardItineraries = orderedStandard
@@ -491,7 +491,7 @@ export function selectFlightsWithNonstopFallback(params: {
     standardItineraries,
     selectedBudget: budgetItineraries[0] ?? null,
     selectedStandard: standardItineraries[0] ?? null,
-    budgetSlotNotice: 'Same flight · no ULCC <=1 stop',
+    budgetSlotNotice: `Same flight · no budget airline (${formatMaxStopsLabel(1)})`,
     isDuplicateFlight: true,
     noMatchMessage: null,
     effectiveMaxStops: 1,

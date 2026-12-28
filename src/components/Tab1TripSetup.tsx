@@ -573,7 +573,7 @@ export function Tab1TripSetup({
             className="btn btn-sm swap-route-btn"
             onClick={handleSwapOriginDestination}
           >
-            Swap Origin &lt;-&gt; Destination
+            ⇄ Swap Cities
           </button>
         </div>
 
@@ -737,7 +737,7 @@ export function Tab1TripSetup({
                     className={`seg-btn ${maxStops === 1 ? 'active' : ''}`}
                     onClick={() => onUpdateTrip({ maxStops: 1 })}
                   >
-                    &lt;=1 stop
+                    1 stop max
                   </button>
                   <button
                     id="btn-setup-max-stops-2"
@@ -745,7 +745,7 @@ export function Tab1TripSetup({
                     className={`seg-btn ${maxStops === 2 ? 'active' : ''}`}
                     onClick={() => onUpdateTrip({ maxStops: 2 })}
                   >
-                    &lt;=2 stops
+                    2 stops max
                   </button>
                 </div>
               </div>

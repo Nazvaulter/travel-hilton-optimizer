@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 interface NumericInputProps {
   id: string;
@@ -34,6 +34,7 @@ export function NumericInput({
   className = '',
   ariaLabel,
 }: NumericInputProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [draft, setDraft] = useState<string>(() => formatNumericValue(value, decimals));
   const [focused, setFocused] = useState(false);
 
@@ -73,11 +74,29 @@ export function NumericInput({
   };
 
   const displayedValue = focused ? draft : formatNumericValue(value, decimals);
+  const classTokens = className.split(/\s+/).filter(Boolean);
+  const isInline = classTokens.includes('inline-num');
+  const extraInputClasses = classTokens.filter((t) => t !== 'inline-num').join(' ');
+
+  const packWithSuffix = !isInline && Boolean(suffix);
+  const packedWidthCh = packWithSuffix
+    ? `${Math.max(3, displayedValue.length + 1.5)}ch`
+    : undefined;
 
   return (
-    <div className="input-wrap">
+    <div
+      className={`input-wrap ${isInline ? 'input-wrap--inline' : ''} ${
+        packWithSuffix ? 'input-wrap--packed' : ''
+      } ${disabled ? 'is-disabled' : ''}`.trim()}
+      onClick={() => {
+        if (!disabled && inputRef.current && document.activeElement !== inputRef.current) {
+          inputRef.current.focus();
+        }
+      }}
+    >
       {prefix ? <span className="input-affix prefix">{prefix}</span> : null}
       <input
+        ref={inputRef}
         id={id}
         type="text"
         inputMode="decimal"
@@ -88,7 +107,10 @@ export function NumericInput({
         onFocus={handleFocus}
         onChange={handleChange}
         onBlur={handleBlur}
-        className={`input-control tabular-nums ${prefix ? 'has-prefix' : ''} ${suffix ? 'has-suffix' : ''} ${className}`.trim()}
+        style={packedWidthCh ? { width: packedWidthCh } : undefined}
+        className={`input-control input-wrap-field tabular-nums ${
+          isInline ? 'inline-num' : ''
+        } ${extraInputClasses}`.trim()}
       />
       {suffix ? <span className="input-affix suffix">{suffix}</span> : null}
     </div>

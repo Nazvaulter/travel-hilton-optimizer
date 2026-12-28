@@ -92,7 +92,7 @@ describe('P0 Fixes: Airport Reset, Shared Ground, Outbound Times, Split Receipt 
     const activeFly = getActiveFlyColumn(switched, res);
     expect(activeFly.isUnpricedFlight).toBe(true);
     expect(activeFly.carrierSummaryLabel).toBe('Enter airfare or refresh');
-    expect(activeFly.fareProvenanceLabel).toBe('MANUAL · ENTER LIVE FARE');
+    expect(activeFly.fareProvenanceLabel).toBe('Manual fare');
     expect(activeFly.itineraryScheduleLine).toBeNull();
     expect(activeFly.costPerHourSavedVsDrive).toBeNull();
 
@@ -402,5 +402,35 @@ describe('P0 Fixes: Airport Reset, Shared Ground, Outbound Times, Split Receipt 
     });
     expect(legacyStandardSnap.chosenMode).toBe('fly');
     expect(legacyStandardSnap.flightFareTier).toBe('standard');
+  });
+
+  it('(f) uses parent-friendly plain-English provenance & labels (Estimated highway route, Rental Gas, cents per point, zero OSRM/ULCC jargon)', () => {
+    const state = createDefaultOptimizerState();
+    state.trip.routeMeasureSource = 'live_route';
+    state.flyGround.destGroundMode = 'rental';
+    state.flyGround.rentalFuelUsd = 32;
+    state.flyStandard.fareSource = 'live_serpapi';
+    state.flyStandard.stopsCount = 0;
+    state.flyStandard.stopsLabel = 'Nonstop';
+    state.flyStandard.roundTripFarePerPerson = 240;
+
+    const res = calculateOptimizerResults(state);
+    expect(res.columns.drive.fareProvenanceLabel).toBe('Estimated highway route');
+    expect(res.columns.drive.fareProvenanceLabel).not.toContain('OSRM');
+
+    expect(res.columns.fly_standard.fareProvenanceLabel).toBe('Live · Google Flights');
+    const rentalGasLine = res.columns.fly_standard.lines.find((l) => l.key === 'dest_rental_fuel');
+    expect(rentalGasLine?.label).toBe('Rental Gas');
+
+    expect(state.flyBudget.stopsLabel).toBe('Nonstop · Budget airline');
+    expect(state.flyBudget.stopsLabel).not.toContain('ULCC');
+
+    const copyText = buildTextSummary(state, res);
+    expect(copyText).toContain('cents per point');
+    expect(copyText).not.toMatch(/\b(OSRM|ULCC|SERPAPI)\b/i);
+
+    const takeaways = buildAnalyticalTakeaways(state, res);
+    expect(takeaways.totalTripCostText).not.toMatch(/\b(OSRM|ULCC|SERPAPI)\b/i);
+    expect(takeaways.timeTradeoffMainLine).not.toMatch(/\b(OSRM|ULCC|SERPAPI)\b/i);
   });
 });

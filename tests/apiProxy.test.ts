@@ -345,7 +345,7 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(resDefault.budgetItineraries[0].carrierId).toBe('american');
     expect(resDefault.standardItineraries[0].carrierId).toBe('delta');
     expect(resDefault.standardItineraries[0].stops).toBe(0);
-    expect(resDefault.budgetSlotNotice).toBe('No ULCC at <=1 stop — showing next lowest');
+    expect(resDefault.budgetSlotNotice).toBe('No budget airline at 1 stop max — showing next lowest');
 
     // Passing stops=0 normalizes to stops=2 and hits cache (never sends stops=0)
     const resZeroNormalized = await queryFlightsProxy({
@@ -395,7 +395,7 @@ describe('Server Proxy Handlers (/api/flights, /api/hotels, /api/gas)', () => {
     expect(requestedUrls[2]).toContain('stops=1');
     expect(resNonstop.allItineraries).toHaveLength(1);
     expect(resNonstop.allItineraries?.[0].carrierId).toBe('delta');
-    expect(resNonstop.budgetSlotNotice).toBe('Same flight · no ULCC Nonstop');
+    expect(resNonstop.budgetSlotNotice).toBe('Same flight · no budget airline (Nonstop)');
 
     // Different maxDurationMinutes uses a separate cache key
     await queryFlightsProxy({

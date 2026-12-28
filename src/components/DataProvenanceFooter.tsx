@@ -62,19 +62,19 @@ export function DataProvenanceFooter({
 
   const flightsTag =
     activeSlotHasLiveFare && flightsDataMatchesActivePair
-      ? `${flightsData!.cached ? 'CACHED' : 'LIVE'} · GOOGLE FLIGHTS (SERPAPI · ${flightsData!.departureId}–${flightsData!.arrivalId})`
+      ? `${flightsData!.cached ? 'Cached' : 'Live'} · Google Flights (${flightsData!.departureId}–${flightsData!.arrivalId})`
       : activeSlotHasLiveFare
-        ? 'LIVE · GOOGLE FLIGHTS'
-        : 'MANUAL · ENTER LIVE FARE';
+        ? 'Live · Google Flights'
+        : 'Manual fare';
 
   const hotelsTag =
     hotelsData?.status === 'ok' && hotelsData.properties.length > 0
-      ? `${hotelsData.cached ? 'CACHED' : 'LIVE'} · GOOGLE HOTELS (SERPAPI · ${hotelsData.properties.length} PROPERTIES)`
+      ? `${hotelsData.cached ? 'Cached' : 'Live'} · Google Hotels (${hotelsData.properties.length} properties)`
       : state.hilton.rateSource === 'live_serpapi'
-        ? 'LIVE · GOOGLE HOTELS'
+        ? 'Live · Google Hotels'
         : state.hilton.rateSource === 'brand_tier_estimate'
-          ? 'ESTIMATED · BRAND AVG'
-          : 'MANUAL · ENTER HOTEL RATE';
+          ? 'Estimated · Brand avg'
+          : 'Manual rate';
 
   const cardWaiversActive: string[] = [];
   if (results.columns.fly_budget.checkedBagWaiverLabel) {
@@ -171,9 +171,9 @@ export function DataProvenanceFooter({
                   {flightsTag} | {hotelsTag}
                 </div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Queried server-side via SerpApi Google Flights (<code>/api/flights</code>) &amp;
-                  Google Hotels (<code>/api/hotels</code>, 6-hour cache). When live search is
-                  unavailable, rates display explicit MANUAL provenance with pre-filled deep links.
+                  Live flight search and hotel rates are fetched on demand from Google Flights and
+                  Google Hotels (6-hour cache). When live search is unavailable, rates show Manual
+                  fare or Manual rate with pre-filled booking links.
                 </p>
               </div>
 

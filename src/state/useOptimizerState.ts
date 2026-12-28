@@ -1471,7 +1471,9 @@ export function buildTextSummary(state: OptimizerState, results: OptimizerResult
   const lines = [
     `=== ${state.trip.tripName} (${originDisplay} -> ${destDisplay}) ===`,
     `Party: ${state.trip.travelers} adult(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT${
-      isFamilyStay ? '' : ` | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`
+      isFamilyStay
+        ? ''
+        : ` | Point Value: ${formatCpp(state.assumptions.pointValuationUsd)} (cents per point)`
     }`,
     `Selection: ${chosenLabel}`,
     lodgingSummaryLine,
