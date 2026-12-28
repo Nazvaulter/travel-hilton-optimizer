@@ -140,6 +140,7 @@ export function App() {
     selectChosenMode,
     updateWallet,
     updateTrip,
+    swapRoute,
     updateAssumptions,
     updateDrive,
     updateFlyBudget,
@@ -1058,7 +1059,6 @@ export function App() {
         onSelectCompareMode={setActiveCompareModeTab}
         onRefreshLive={() => void handleRefreshAllLive(true)}
         isRefreshingLive={isRefreshingAll}
-        quotaStatus={quotaStatus}
         state={state}
         results={results}
         flightSelection={flightSelection}
@@ -1111,6 +1111,7 @@ export function App() {
               }
               onApplyFlightItinerary={applyLiveFlightItinerary}
               onUpdateTrip={updateTrip}
+              onSwapRoute={swapRoute}
               onUpdateWallet={updateWallet}
               onUpdateAssumptions={updateAssumptions}
               onUpdateDrive={updateDrive}
@@ -1119,6 +1120,7 @@ export function App() {
               onUpdateHilton={updateHilton}
               onLoadSnapshot={handleLoadSnapshotCacheOnly}
               onResetDefaults={resetToDefaults}
+              onGoToTab={setActiveTab}
             />
           ) : null}
 
@@ -1167,8 +1169,10 @@ export function App() {
               onApplyNearbyHilton={applyNearbyHiltonProperty}
               onApplyTierQuickEstimate={applyHiltonTierQuickEstimate}
               onApplyHotelProperty={applyLiveHotelProperty}
+              onUpdateTrip={updateTrip}
               onUpdateAssumptions={updateAssumptions}
               onUpdateYtd={updateYtd}
+              onGoToTab={setActiveTab}
             />
           ) : null}
 
@@ -1180,6 +1184,7 @@ export function App() {
               hotelsData={hotelsData}
               onChooseMode={setChosenMode}
               onImportJson={importStateFromJson}
+              onGoToTab={setActiveTab}
             />
           ) : null}
         </Suspense>

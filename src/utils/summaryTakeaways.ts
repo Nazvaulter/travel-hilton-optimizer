@@ -5,7 +5,7 @@ import { formatHours, formatUsd } from './formatters';
 export interface AnalyticalTakeawaysContent {
   totalTripCostText: string;
   budgetVsStandardNote: string | null;
-  hotelVerdictText: string;
+  hotelVerdictText: string | null;
   timeTradeoffMainLine: string;
   timeTradeoffGutCheckLine: string | null;
   comparedFlightMode: 'fly_budget' | 'fly_standard' | null;
@@ -99,15 +99,19 @@ export function buildAnalyticalTakeaways(
     budgetVsStandardNote ? ` ${budgetVsStandardNote}` : ''
   }`;
 
-  // 2) Hotel Verdict (Cash vs. Points)
-  const breakEvenClause =
-    hotel.breakEvenPointsTotal > 0
-      ? ` Cash wins unless points are <= ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
+  // 2) Hotel Verdict (Cash vs. Points) — omitted when staying with family
+  const isFamilyStay = state.trip.lodgingMode === 'family';
+  let hotelVerdictText: string | null = null;
+  if (!isFamilyStay) {
+    const breakEvenClause =
+      hotel.breakEvenPointsTotal > 0
+        ? ` Cash wins unless points are <= ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
+        : '';
+    const fifthNightClause = hotel.showFifthNightNudge
+      ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}`
       : '';
-  const fifthNightClause = hotel.showFifthNightNudge
-    ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}`
-    : '';
-  const hotelVerdictText = `${hotel.pointsVerdictLabel} at ${propertyDisplay}. ${hotel.pointsVerdictReason}${breakEvenClause}${fifthNightClause}`;
+    hotelVerdictText = `${hotel.pointsVerdictLabel} at ${propertyDisplay}. ${hotel.pointsVerdictReason}${breakEvenClause}${fifthNightClause}`;
+  }
 
   // 3) Time Tradeoff (Is Flying Worth It?)
   const flightCol = selectComparisonFlightColumn(state, results);

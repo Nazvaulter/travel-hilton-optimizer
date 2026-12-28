@@ -19,6 +19,8 @@ import {
   reverseGeocodeCoordinates,
 } from '../services/locationRouteService';
 import type {
+  AirportParkingMode,
+  DestinationTransportMode,
   DriveInputs,
   FlexibleFlightScanResult,
   FlightsApiResponse,
@@ -32,6 +34,7 @@ import type {
   OptimizerState,
   SerpQuotaExceededPayload,
   SerpQuotaStatusResponse,
+  TabId,
   TravelerCardWallet,
   TripBasics,
 } from '../types/optimizer';
@@ -54,6 +57,7 @@ import {
 } from '../utils/tripSnapshots';
 import { formatCpp, formatUsd } from '../utils/formatters';
 import { NumericInput } from './NumericInput';
+import { StepNavFooter } from './StepNavFooter';
 
 const FlexibleDatesPanel = lazy(() =>
   import('./FlexibleDatesPanel').then((m) => ({ default: m.FlexibleDatesPanel })),
@@ -97,6 +101,7 @@ interface Tab1TripSetupProps {
     options?: { slotNotice?: string | null; isOneStopFallback?: boolean },
   ) => void;
   onUpdateTrip: (patch: Partial<TripBasics>) => void;
+  onSwapRoute: () => void;
   onUpdateWallet: (patch: Partial<TravelerCardWallet>) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
   onUpdateDrive: (patch: Partial<DriveInputs>) => void;
@@ -105,6 +110,7 @@ interface Tab1TripSetupProps {
   onUpdateHilton: (patch: Partial<HiltonStayInputs>) => void;
   onLoadSnapshot: (snapshotState: OptimizerState) => void;
   onResetDefaults: () => void;
+  onGoToTab: (tab: TabId) => void;
 }
 
 export function Tab1TripSetup({
@@ -133,6 +139,7 @@ export function Tab1TripSetup({
   onDestinationConfirmed,
   onApplyFlightItinerary,
   onUpdateTrip,
+  onSwapRoute,
   onUpdateWallet,
   onUpdateAssumptions,
   onUpdateDrive,
@@ -141,7 +148,9 @@ export function Tab1TripSetup({
   onUpdateHilton,
   onLoadSnapshot,
   onResetDefaults,
+  onGoToTab,
 }: Tab1TripSetupProps) {
+  const [showSavedSetup, setShowSavedSetup] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showAllPairs, setShowAllPairs] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
@@ -242,24 +251,82 @@ export function Tab1TripSetup({
   };
 
   const routeProvenanceText = useMemo(() => {
-    if (trip.routeMeasureSource === 'live_route') {
-      return typeof trip.oneWayDriveHours === 'number'
-        ? `LIVE · OSRM (${trip.oneWayDriveHours.toFixed(1)}h ONE-WAY)`
-        : 'LIVE · OSRM';
-    }
     if (trip.routeMeasureSource === 'manual') {
-      return 'MANUAL OVERRIDE';
+      return 'Custom distance';
     }
-    return typeof trip.oneWayDriveHours === 'number'
-      ? `ESTIMATED ROUTE (${trip.oneWayDriveHours.toFixed(1)}h ONE-WAY)`
-      : 'ESTIMATED ROUTE';
+    if (typeof trip.oneWayDriveHours === 'number') {
+      return `~${trip.oneWayDriveHours.toFixed(1)}h each way (est.)`;
+    }
+    return 'Est. driving distance';
   }, [trip.routeMeasureSource, trip.oneWayDriveHours]);
 
   const gasProvenanceText = useMemo(() => {
-    if (assumptions.gasPriceSource === 'manual') return 'MANUAL OVERRIDE';
-    if (assumptions.gasPriceProvenanceLabel) return assumptions.gasPriceProvenanceLabel;
-    return 'REGIONAL BASELINE (SET EIA KEY FOR LIVE)';
+    if (assumptions.gasPriceSource === 'manual') return 'Custom price';
+    if (assumptions.gasPriceSource === 'eia_live') {
+      return assumptions.gasPriceProvenanceLabel || 'Live regional avg';
+    }
+    const raw = assumptions.gasPriceProvenanceLabel ?? '';
+    if (!raw || /SET EIA KEY|REGIONAL BASELINE/i.test(raw)) {
+      return 'Est. gas price';
+    }
+    return raw;
   }, [assumptions.gasPriceSource, assumptions.gasPriceProvenanceLabel]);
+
+  const savedSetupSummary = useMemo(() => {
+    const cards: string[] = [];
+    if (wallet.americanAirlinesCard) cards.push('AA');
+    if (wallet.unitedAirlinesCard) cards.push('United');
+    if (wallet.hiltonHonorsDiamond && wallet.amexHiltonSurpass) {
+      cards.push('Hilton Diamond/Surpass');
+    } else if (wallet.hiltonHonorsDiamond) {
+      cards.push('Hilton Diamond');
+    } else if (wallet.amexHiltonSurpass) {
+      cards.push('Hilton Surpass');
+    }
+    const cardsPart = cards.length > 0 ? cards.join(' + ') : 'No loyalty cards';
+    return `${assumptions.vehicleMpg} MPG · ${formatUsd(assumptions.gasPricePerGallon, 2)}/gal · ${cardsPart}`;
+  }, [
+    assumptions.vehicleMpg,
+    assumptions.gasPricePerGallon,
+    wallet.americanAirlinesCard,
+    wallet.unitedAirlinesCard,
+    wallet.hiltonHonorsDiamond,
+    wallet.amexHiltonSurpass,
+  ]);
+
+  const handleSwapOriginDestination = () => {
+    if (blurDebounceRef.current !== null) {
+      window.clearTimeout(blurDebounceRef.current);
+      blurDebounceRef.current = null;
+    }
+    const nextOriginText = trip.destination;
+    const nextDestText = trip.origin;
+    const nextOrigIata = activeDestIata || trip.destAirportIata || '';
+    const nextDestIata = activeOriginIata || trip.originAirportIata || '';
+    lastRoutedPairRef.current = `${nextOriginText.trim()}|${nextDestText.trim()}`;
+
+    onSwapRoute();
+
+    const estTransfer = estimateAirportGroundTransferHoursRT(
+      destResolved?.lat,
+      destResolved?.lng,
+      nextOrigIata,
+      originResolved?.lat,
+      originResolved?.lng,
+      nextDestIata,
+    );
+    onUpdateFlyBudget({ groundTransferHoursRT: estTransfer });
+    onUpdateFlyStandard({ groundTransferHoursRT: estTransfer });
+
+    if (originResolved) {
+      onDestinationConfirmed({
+        lat: originResolved.lat,
+        lng: originResolved.lng,
+        city: nextDestText,
+      });
+    }
+    setStatusNote(null);
+  };
 
   const refreshGasForRoute = async (params: {
     originState: string | null;
@@ -467,10 +534,9 @@ export function Tab1TripSetup({
       <div className="section-head">
         <div>
           <span className="section-eyebrow">Step 1 of 4</span>
-          <h2 className="section-title">Trip Setup, Airports &amp; Card Wallet</h2>
+          <h2 className="section-title">Trip Setup</h2>
           <p className="section-deck">
-            Configure your origin, destination, airport pair, 1 or 2 adult travelers, and active
-            loyalty/credit cards for real-time comparison.
+            Choose your route, dates, travelers, lodging, and ground transport.
           </p>
         </div>
         <button
@@ -479,6 +545,7 @@ export function Tab1TripSetup({
           className="btn-link"
           onClick={() => {
             onResetDefaults();
+            setShowSavedSetup(false);
             setShowAdvanced(false);
             setStatusNote(null);
             lastRoutedPairRef.current = '';
@@ -493,13 +560,18 @@ export function Tab1TripSetup({
         </button>
       </div>
 
-      {/* Essential Route, Airport Pair & 1-2 Traveler Controls */}
+      {/* Essential Route, Airport Pair & Swap Controls */}
       <section className="sub-section">
         <div className="sub-section-head">
-          <h3 className="sub-section-title">Route, Airports &amp; Travelers</h3>
-          <span className="sub-section-caption tabular-nums">
-            Est. round-trip fuel: {formatUsd(estPumpGasCost, 2)}
-          </span>
+          <h3 className="sub-section-title">Route &amp; Airports</h3>
+          <button
+            id="btn-swap-route"
+            type="button"
+            className="btn btn-sm swap-route-btn"
+            onClick={handleSwapOriginDestination}
+          >
+            Swap Origin &lt;-&gt; Destination
+          </button>
         </div>
 
         {statusNote ? <div className="editorial-note">{statusNote}</div> : null}
@@ -775,12 +847,10 @@ export function Tab1TripSetup({
                             {row.airlineStopsLabel
                               ? row.airlineStopsLabel
                               : wasCheckedEmpty
-                                ? noMatchStopLabel
-                                : pairRankConfigured
-                                  ? pairRankResult.pricedPairCount === 0 && !pairRankLoading
-                                    ? noMatchStopLabel
-                                    : 'Not in top 3x3 results'
-                                  : 'Live pair fares unavailable — enter fare manually or track below'}
+                                ? maxStops === 0
+                                  ? 'No direct flights found'
+                                  : noMatchStopLabel
+                                : 'Not checked yet'}
                           </span>
                         </span>
 
@@ -859,10 +929,103 @@ export function Tab1TripSetup({
             </div>
           ) : null}
 
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <label className="field-label" htmlFor="input-trip-miles">
+              <span>Round-Trip Driving Distance</span>
+              <span id="route-provenance-tag" className="provenance-tag tabular-nums">
+                {routeProvenanceText}
+              </span>
+            </label>
+            <NumericInput
+              id="input-trip-miles"
+              value={trip.roundTripMiles}
+              min={0}
+              suffix="mi"
+              onChange={(val) => {
+                onUpdateTrip({
+                  roundTripMiles: val,
+                  routeMeasureSource: 'manual',
+                  oneWayDriveHours: undefined,
+                });
+                onUpdateDrive({ autoCalcHoursFromSpeed: true });
+              }}
+            />
+          </div>
+
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <div className="dates-header-row">
+              <span className="field-label" style={{ margin: 0 }}>
+                Trip Dates
+              </span>
+              <span id="derived-trip-nights" className="derived-nights-pill tabular-nums">
+                {trip.nights} {trip.nights === 1 ? 'night' : 'nights'}
+              </span>
+            </div>
+            <div className="grid-2" style={{ gap: '0.85rem' }}>
+              <div className="field">
+                <label className="field-label" htmlFor="input-trip-start">
+                  Departure
+                </label>
+                <input
+                  id="input-trip-start"
+                  type="date"
+                  className="input-control tabular-nums"
+                  value={trip.startDate}
+                  onChange={(e) => onUpdateTrip({ startDate: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="input-trip-end">
+                  Return
+                </label>
+                <input
+                  id="input-trip-end"
+                  type="date"
+                  className="input-control tabular-nums"
+                  value={trip.endDate}
+                  onChange={(e) => onUpdateTrip({ endDate: e.target.value })}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">
+              <span>Where Are You Staying?</span>
+              <span className="field-hint">
+                {trip.lodgingMode === 'family' ? '$0 destination lodging' : 'Hilton cash or points'}
+              </span>
+            </span>
+            <div className="segmented" role="group" aria-label="Lodging mode">
+              <button
+                id="btn-lodging-hotel"
+                type="button"
+                className={`seg-btn ${trip.lodgingMode !== 'family' ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ lodgingMode: 'hotel' })}
+              >
+                Hotel (Hilton)
+              </button>
+              <button
+                id="btn-lodging-family"
+                type="button"
+                className={`seg-btn ${trip.lodgingMode === 'family' ? 'active' : ''}`}
+                onClick={() => onUpdateTrip({ lodgingMode: 'family' })}
+              >
+                Staying with Family / $0
+              </button>
+            </div>
+            {trip.lodgingMode === 'family' ? (
+              <span className="field-hint">
+                Destination hotel, taxes, points, and dining credits are set to $0.
+              </span>
+            ) : null}
+          </div>
+
           <div className="field">
             <span className="field-label">
               <span>Adult Travelers</span>
-              <span className="field-hint">Strict 1–2 adult pricing &amp; F&amp;B credits</span>
+              <span className="field-hint">1-2 adults · includes dining credits</span>
             </span>
             <div className="segmented" role="group" aria-label="Travelers">
               <button
@@ -881,34 +1044,6 @@ export function Tab1TripSetup({
               >
                 2 Travelers
               </button>
-            </div>
-          </div>
-
-          <div className="grid-2" style={{ gap: '0.85rem' }}>
-            <div className="field">
-              <label className="field-label" htmlFor="input-trip-start">
-                Departure
-              </label>
-              <input
-                id="input-trip-start"
-                type="date"
-                className="input-control tabular-nums"
-                value={trip.startDate}
-                onChange={(e) => onUpdateTrip({ startDate: e.target.value })}
-              />
-            </div>
-
-            <div className="field">
-              <label className="field-label" htmlFor="input-trip-end">
-                Return
-              </label>
-              <input
-                id="input-trip-end"
-                type="date"
-                className="input-control tabular-nums"
-                value={trip.endDate}
-                onChange={(e) => onUpdateTrip({ endDate: e.target.value })}
-              />
             </div>
           </div>
 
@@ -946,138 +1081,133 @@ export function Tab1TripSetup({
             />
           </Suspense>
 
-          <div className="field">
-            <label className="field-label" htmlFor="input-trip-miles">
-              <span>Round-Trip Driving Distance</span>
-              <span id="route-provenance-tag" className="provenance-tag tabular-nums">
-                {routeProvenanceText}
-              </span>
-            </label>
-            <NumericInput
-              id="input-trip-miles"
-              value={trip.roundTripMiles}
-              min={0}
-              suffix="mi"
-              onChange={(val) => {
-                onUpdateTrip({
-                  roundTripMiles: val,
-                  routeMeasureSource: 'manual',
-                  oneWayDriveHours: undefined,
-                });
-                onUpdateDrive({ autoCalcHoursFromSpeed: true });
-              }}
-            />
-          </div>
+          {/* Fly-Only At-Destination Ground Transport & Home Airport Parking */}
+          <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <div className="paper-panel setup-ground-panel">
+              <div className="grid-2" style={{ gap: '1.1rem 1.5rem' }}>
+                <div className="field">
+                  <span className="field-label">
+                    <span>Getting Around at Destination (Fly)</span>
+                    <span className="field-hint tabular-nums">
+                      {trip.destinationTransport === 'family_pickup'
+                        ? '$0'
+                        : trip.destinationTransport === 'rental_car'
+                          ? `${formatUsd(flyStandard.dailyRentalRate, 0)}/day × ${trip.nights}n`
+                          : `${formatUsd(flyStandard.destRideshareTotal, 0)} RT`}
+                    </span>
+                  </span>
+                  <div className="segmented" role="group" aria-label="Destination ground transport">
+                    {(
+                      [
+                        { id: 'family_pickup', label: 'Family Pickup / Borrow Car — $0' },
+                        { id: 'rental_car', label: 'Rental Car' },
+                        { id: 'rideshare', label: 'Rideshare' },
+                      ] as Array<{ id: DestinationTransportMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        id={`btn-dest-transport-${opt.id}`}
+                        type="button"
+                        className={`seg-btn ${trip.destinationTransport === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateTrip({ destinationTransport: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {trip.destinationTransport === 'rental_car' ? (
+                    <div className="setup-inline-rate">
+                      <label className="field-label" htmlFor="input-setup-rental-rate">
+                        <span>Rental Car Daily Rate</span>
+                        <span className="field-hint tabular-nums">
+                          {formatUsd(flyStandard.dailyRentalRate * trip.nights, 0)} base ({trip.nights}{' '}
+                          {trip.nights === 1 ? 'night' : 'nights'})
+                        </span>
+                      </label>
+                      <NumericInput
+                        id="input-setup-rental-rate"
+                        value={flyStandard.dailyRentalRate}
+                        min={0}
+                        prefix="$"
+                        suffix="/day"
+                        onChange={(val) => {
+                          onUpdateFlyBudget({ dailyRentalRate: val });
+                          onUpdateFlyStandard({ dailyRentalRate: val });
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                  {trip.destinationTransport === 'rideshare' ? (
+                    <div className="setup-inline-rate">
+                      <label className="field-label" htmlFor="input-setup-rideshare-rt">
+                        <span>Destination Rideshare / Taxi (Round-Trip)</span>
+                      </label>
+                      <NumericInput
+                        id="input-setup-rideshare-rt"
+                        value={flyStandard.destRideshareTotal}
+                        min={0}
+                        prefix="$"
+                        suffix="RT"
+                        onChange={(val) => {
+                          onUpdateFlyBudget({ destRideshareTotal: val });
+                          onUpdateFlyStandard({ destRideshareTotal: val });
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="input-trip-nights">
-              Hotel Nights
-              <span className="field-hint">
-                {trip.quartersSpanned === 2 ? 'Spans 2 calendar quarters' : 'Single calendar quarter'}
-              </span>
-            </label>
-            <NumericInput
-              id="input-trip-nights"
-              value={trip.nights}
-              min={1}
-              max={60}
-              decimals={0}
-              onChange={(val) => onUpdateTrip({ nights: Math.max(1, Math.round(val)) })}
-            />
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="input-gas-price">
-              <span>Fuel Price</span>
-              <span className="field-actions">
-                <span id="gas-provenance-tag" className="provenance-tag">
-                  {gasProvenanceText}
-                </span>
-                <button
-                  id="btn-refresh-gas"
-                  type="button"
-                  className="btn-link"
-                  style={{ fontSize: '0.8125rem' }}
-                  disabled={isRefreshingGas}
-                  onClick={() =>
-                    void refreshGasForRoute({
-                      originState:
-                        originResolved?.stateCode ?? extractUsStateCode(trip.origin),
-                      destState:
-                        destResolved?.stateCode ?? extractUsStateCode(trip.destination),
-                      grade: fuelGrade,
-                      bypassCache: true,
-                      forceOverwriteManual: true,
-                    })
-                  }
-                >
-                  {isRefreshingGas ? 'Updating...' : 'Refresh'}
-                </button>
-              </span>
-            </label>
-            <NumericInput
-              id="input-gas-price"
-              value={assumptions.gasPricePerGallon}
-              min={0}
-              decimals={2}
-              prefix="$"
-              suffix="/gal"
-              onChange={(val) =>
-                onUpdateAssumptions({
-                  gasPricePerGallon: val,
-                  gasPriceSource: 'manual',
-                  gasPriceProvenanceLabel: 'MANUAL OVERRIDE',
-                })
-              }
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <a
-                id="link-aaa-gas-setup"
-                className="external-rate-link"
-                style={{ fontSize: '0.8125rem' }}
-                href={buildAaaGasPricesUrl()}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                AAA State Averages →
-              </a>
-              <select
-                id="select-fuel-grade-inline"
-                aria-label="Fuel grade"
-                className="select-control"
-                style={{ width: 'auto', padding: '0.22rem 0.5rem', fontSize: '0.8125rem' }}
-                value={fuelGrade}
-                onChange={(e) => {
-                  const nextGrade = e.target.value as FuelGrade;
-                  onUpdateAssumptions({ fuelGrade: nextGrade });
-                  void refreshGasForRoute({
-                    originState:
-                      originResolved?.stateCode ?? extractUsStateCode(trip.origin),
-                    destState:
-                      destResolved?.stateCode ?? extractUsStateCode(trip.destination),
-                    grade: nextGrade,
-                    forceOverwriteManual: true,
-                  });
-                }}
-              >
-                <option value="regular">Regular (1.00x)</option>
-                <option value="midgrade">Midgrade (1.12x)</option>
-                <option value="premium">Premium (1.22x)</option>
-              </select>
+                <div className="field">
+                  <span className="field-label">
+                    <span>Home Airport Parking (Fly)</span>
+                    <span className="field-hint tabular-nums">
+                      {trip.airportParkingMode === 'dropoff'
+                        ? '$0'
+                        : `${flyStandard.airportParkingDays}d × ${formatUsd(flyStandard.airportDailyParkingRate, 0)} = ${formatUsd(flyStandard.airportParkingDays * flyStandard.airportDailyParkingRate, 0)}`}
+                    </span>
+                  </span>
+                  <div className="segmented" role="group" aria-label="Home airport parking">
+                    {(
+                      [
+                        { id: 'park', label: 'Park at Airport' },
+                        { id: 'dropoff', label: 'Drop-Off — $0' },
+                      ] as Array<{ id: AirportParkingMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        id={`btn-airport-parking-${opt.id}`}
+                        type="button"
+                        className={`seg-btn ${trip.airportParkingMode === opt.id ? 'active' : ''}`}
+                        onClick={() => onUpdateTrip({ airportParkingMode: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {trip.airportParkingMode === 'park' ? (
+                    <div className="setup-inline-rate">
+                      <label className="field-label" htmlFor="input-setup-parking-rate">
+                        <span>Daily Airport Parking Rate</span>
+                        <span className="field-hint tabular-nums">
+                          {flyStandard.airportParkingDays} days (synced to trip dates)
+                        </span>
+                      </label>
+                      <NumericInput
+                        id="input-setup-parking-rate"
+                        value={flyStandard.airportDailyParkingRate}
+                        min={0}
+                        prefix="$"
+                        suffix="/day"
+                        onChange={(val) => {
+                          onUpdateFlyBudget({ airportDailyParkingRate: val });
+                          onUpdateFlyStandard({ airportDailyParkingRate: val });
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
             </div>
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="input-vehicle-mpg">
-              Vehicle Fuel Economy
-            </label>
-            <NumericInput
-              id="input-vehicle-mpg"
-              value={assumptions.vehicleMpg}
-              min={1}
-              suffix="MPG"
-              onChange={(val) => onUpdateAssumptions({ vehicleMpg: Math.max(1, val) })}
-            />
           </div>
 
           <div className="field" style={{ gridColumn: '1 / -1' }}>
@@ -1146,68 +1276,207 @@ export function Tab1TripSetup({
         </div>
       </section>
 
-      {/* Traveler Loyalty & Card Wallet */}
-      <section className="sub-section">
-        <div className="sub-section-head">
-          <h3 className="sub-section-title">Traveler Loyalty &amp; Card Wallet</h3>
-          <span className="sub-section-caption">
-            Automatically applies 2026 Hilton multipliers and airline 1st checked bag waivers
-          </span>
+      {/* Collapsible Set-Once Saved Setup (Vehicle/Fuel + Loyalty & Card Wallet) */}
+      <section className="sub-section" style={{ gap: '0' }} id="saved-setup-section">
+        <div className="saved-setup-bar">
+          <div className="saved-setup-summary tabular-nums">
+            <strong>Saved Setup:</strong> {savedSetupSummary}
+          </div>
+          <button
+            id="btn-toggle-saved-setup"
+            type="button"
+            className="btn btn-sm"
+            aria-expanded={showSavedSetup}
+            onClick={() => setShowSavedSetup((prev) => !prev)}
+          >
+            {showSavedSetup ? 'Done' : 'Edit'}
+          </button>
         </div>
 
-        <div className="grid-2 card-wallet-grid">
-          <label className="wallet-item" htmlFor="wallet-hilton-diamond">
-            <input
-              id="wallet-hilton-diamond"
-              type="checkbox"
-              checked={wallet.hiltonHonorsDiamond}
-              onChange={(e) => onUpdateWallet({ hiltonHonorsDiamond: e.target.checked })}
-            />
-            <span className="wallet-item-text">
-              <strong>Hilton Honors Diamond</strong>
-              <span>100% bonus points, 5th Night Free, MyWay F&amp;B credit</span>
-            </span>
-          </label>
+        {showSavedSetup ? (
+          <div className="paper-panel editorial-stack" style={{ gap: '1.5rem' }}>
+            <div>
+              <div className="sub-section-head" style={{ marginBottom: '0.9rem' }}>
+                <h3 className="sub-section-title" style={{ fontSize: '1.08rem' }}>
+                  Vehicle &amp; Fuel
+                </h3>
+                <span className="sub-section-caption tabular-nums">
+                  Est. round-trip fuel: {formatUsd(estPumpGasCost, 2)}
+                </span>
+              </div>
 
-          <label className="wallet-item" htmlFor="wallet-amex-surpass">
-            <input
-              id="wallet-amex-surpass"
-              type="checkbox"
-              checked={wallet.amexHiltonSurpass}
-              onChange={(e) => onUpdateWallet({ amexHiltonSurpass: e.target.checked })}
-            />
-            <span className="wallet-item-text">
-              <strong>Amex Hilton Honors Surpass</strong>
-              <span>Complimentary Gold, 12x Hilton, 6x gas/dining, $50/qtr credit, National Executive</span>
-            </span>
-          </label>
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label" htmlFor="input-gas-price">
+                    <span>Fuel Price</span>
+                    <span className="field-actions">
+                      <span id="gas-provenance-tag" className="provenance-tag">
+                        {gasProvenanceText}
+                      </span>
+                      <button
+                        id="btn-refresh-gas"
+                        type="button"
+                        className="btn-link"
+                        disabled={isRefreshingGas}
+                        onClick={() =>
+                          void refreshGasForRoute({
+                            originState:
+                              originResolved?.stateCode ?? extractUsStateCode(trip.origin),
+                            destState:
+                              destResolved?.stateCode ?? extractUsStateCode(trip.destination),
+                            grade: fuelGrade,
+                            bypassCache: true,
+                            forceOverwriteManual: true,
+                          })
+                        }
+                      >
+                        {isRefreshingGas ? 'Updating...' : 'Refresh'}
+                      </button>
+                    </span>
+                  </label>
+                  <NumericInput
+                    id="input-gas-price"
+                    value={assumptions.gasPricePerGallon}
+                    min={0}
+                    decimals={2}
+                    prefix="$"
+                    suffix="/gal"
+                    onChange={(val) =>
+                      onUpdateAssumptions({
+                        gasPricePerGallon: val,
+                        gasPriceSource: 'manual',
+                        gasPriceProvenanceLabel: 'Custom price',
+                      })
+                    }
+                  />
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <a
+                      id="link-aaa-gas-setup"
+                      className="external-rate-link"
+                      href={buildAaaGasPricesUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      AAA State Averages →
+                    </a>
+                    <select
+                      id="select-fuel-grade-inline"
+                      aria-label="Fuel grade"
+                      className="select-control"
+                      style={{ width: 'auto', padding: '0.32rem 0.55rem', fontSize: '0.875rem' }}
+                      value={fuelGrade}
+                      onChange={(e) => {
+                        const nextGrade = e.target.value as FuelGrade;
+                        onUpdateAssumptions({ fuelGrade: nextGrade });
+                        void refreshGasForRoute({
+                          originState:
+                            originResolved?.stateCode ?? extractUsStateCode(trip.origin),
+                          destState:
+                            destResolved?.stateCode ?? extractUsStateCode(trip.destination),
+                          grade: nextGrade,
+                          forceOverwriteManual: true,
+                        });
+                      }}
+                    >
+                      <option value="regular">Regular (1.00x)</option>
+                      <option value="midgrade">Midgrade (1.12x)</option>
+                      <option value="premium">Premium (1.22x)</option>
+                    </select>
+                  </div>
+                </div>
 
-          <label className="wallet-item" htmlFor="wallet-aa-card">
-            <input
-              id="wallet-aa-card"
-              type="checkbox"
-              checked={wallet.americanAirlinesCard}
-              onChange={(e) => onUpdateWallet({ americanAirlinesCard: e.target.checked })}
-            />
-            <span className="wallet-item-text">
-              <strong>American Airlines Credit Card</strong>
-              <span>$0 first checked bag for traveler + companion on AA flights</span>
-            </span>
-          </label>
+                <div className="field">
+                  <label className="field-label" htmlFor="input-vehicle-mpg">
+                    Vehicle Fuel Economy
+                  </label>
+                  <NumericInput
+                    id="input-vehicle-mpg"
+                    value={assumptions.vehicleMpg}
+                    min={1}
+                    suffix="MPG"
+                    onChange={(val) => onUpdateAssumptions({ vehicleMpg: Math.max(1, val) })}
+                  />
+                </div>
+              </div>
+            </div>
 
-          <label className="wallet-item" htmlFor="wallet-united-card">
-            <input
-              id="wallet-united-card"
-              type="checkbox"
-              checked={wallet.unitedAirlinesCard}
-              onChange={(e) => onUpdateWallet({ unitedAirlinesCard: e.target.checked })}
-            />
-            <span className="wallet-item-text">
-              <strong>United Airlines Credit Card</strong>
-              <span>$0 first checked bag for traveler + companion on United flights</span>
-            </span>
-          </label>
-        </div>
+            <div>
+              <div className="sub-section-head" style={{ marginBottom: '0.9rem' }}>
+                <h3 className="sub-section-title" style={{ fontSize: '1.08rem' }}>
+                  Traveler Loyalty &amp; Card Wallet
+                </h3>
+                <span className="sub-section-caption">
+                  Applies 2026 Hilton perks and airline 1st checked bag waivers
+                </span>
+              </div>
+
+              <div className="grid-2 card-wallet-grid">
+                <label className="wallet-item" htmlFor="wallet-hilton-diamond">
+                  <input
+                    id="wallet-hilton-diamond"
+                    type="checkbox"
+                    checked={wallet.hiltonHonorsDiamond}
+                    onChange={(e) => onUpdateWallet({ hiltonHonorsDiamond: e.target.checked })}
+                  />
+                  <span className="wallet-item-text">
+                    <strong>Hilton Honors Diamond</strong>
+                    <span>100% bonus points, 5th Night Free, MyWay dining credit</span>
+                  </span>
+                </label>
+
+                <label className="wallet-item" htmlFor="wallet-amex-surpass">
+                  <input
+                    id="wallet-amex-surpass"
+                    type="checkbox"
+                    checked={wallet.amexHiltonSurpass}
+                    onChange={(e) => onUpdateWallet({ amexHiltonSurpass: e.target.checked })}
+                  />
+                  <span className="wallet-item-text">
+                    <strong>Amex Hilton Honors Surpass</strong>
+                    <span>
+                      Complimentary Gold, 12x Hilton, 6x gas/dining, $50/qtr credit, National
+                      Executive
+                    </span>
+                  </span>
+                </label>
+
+                <label className="wallet-item" htmlFor="wallet-aa-card">
+                  <input
+                    id="wallet-aa-card"
+                    type="checkbox"
+                    checked={wallet.americanAirlinesCard}
+                    onChange={(e) => onUpdateWallet({ americanAirlinesCard: e.target.checked })}
+                  />
+                  <span className="wallet-item-text">
+                    <strong>American Airlines Credit Card</strong>
+                    <span>$0 first checked bag for traveler + companion on AA flights</span>
+                  </span>
+                </label>
+
+                <label className="wallet-item" htmlFor="wallet-united-card">
+                  <input
+                    id="wallet-united-card"
+                    type="checkbox"
+                    checked={wallet.unitedAirlinesCard}
+                    onChange={(e) => onUpdateWallet({ unitedAirlinesCard: e.target.checked })}
+                  />
+                  <span className="wallet-item-text">
+                    <strong>United Airlines Credit Card</strong>
+                    <span>$0 first checked bag for traveler + companion on United flights</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* Single Collapsible Advanced Assumptions */}
@@ -1550,6 +1819,12 @@ export function Tab1TripSetup({
           </p>
         )}
       </section>
+
+      <StepNavFooter
+        currentTab="setup"
+        lodgingMode={trip.lodgingMode}
+        onGoToTab={onGoToTab}
+      />
     </div>
   );
 }

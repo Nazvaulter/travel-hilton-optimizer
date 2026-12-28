@@ -2,6 +2,12 @@ export type ThemeMode = 'light' | 'dark';
 
 export type TabId = 'setup' | 'compare' | 'hilton' | 'summary';
 
+export type LodgingMode = 'hotel' | 'family';
+
+export type DestinationTransportMode = 'family_pickup' | 'rental_car' | 'rideshare';
+
+export type AirportParkingMode = 'park' | 'dropoff';
+
 export type HiltonTierId =
   | 'member'
   | 'silver'
@@ -27,9 +33,9 @@ export interface PointsValuationPresetConfig {
   description: string;
 }
 
-export type AirportAccessMode = 'parking' | 'rideshare';
+export type AirportAccessMode = 'parking' | 'dropoff' | 'rideshare';
 
-export type DestGroundMode = 'rideshare' | 'rental';
+export type DestGroundMode = 'family_pickup' | 'rideshare' | 'rental';
 
 export type FuelGrade = 'regular' | 'midgrade' | 'premium';
 
@@ -94,6 +100,9 @@ export interface TripBasics {
   startDate: string;
   endDate: string;
   quartersSpanned: 1 | 2;
+  lodgingMode: LodgingMode;
+  destinationTransport: DestinationTransportMode;
+  airportParkingMode: AirportParkingMode;
   originLat?: number;
   originLng?: number;
   originState?: string;

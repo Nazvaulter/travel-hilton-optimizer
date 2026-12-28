@@ -32,17 +32,20 @@ export function DataProvenanceFooter({
 
   const routeSourceTag =
     state.trip.routeMeasureSource === 'live_route'
-      ? 'LIVE · OSRM'
+      ? 'Estimated highway route'
       : state.trip.routeMeasureSource === 'manual'
-        ? 'MANUAL OVERRIDE'
-        : 'ESTIMATED ROUTE (HAVERSINE 1.18x)';
+        ? 'Custom distance'
+        : 'Estimated route';
 
+  const rawGasLabel = state.assumptions.gasPriceProvenanceLabel ?? '';
   const gasTag =
     state.assumptions.gasPriceSource === 'eia_live'
-      ? state.assumptions.gasPriceProvenanceLabel || 'LIVE · EIA WEEKLY'
+      ? rawGasLabel || 'Live weekly gas average'
       : state.assumptions.gasPriceSource === 'manual'
-        ? 'MANUAL OVERRIDE'
-        : state.assumptions.gasPriceProvenanceLabel || 'REGIONAL BASELINE (SET EIA KEY FOR LIVE)';
+        ? 'Custom gas price'
+        : rawGasLabel && !/SET EIA KEY|REGIONAL BASELINE/i.test(rawGasLabel)
+          ? rawGasLabel
+          : 'Est. gas price';
 
   const flightsTag =
     flightsData?.status === 'ok'
@@ -84,7 +87,7 @@ export function DataProvenanceFooter({
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
           >
-            {expanded ? '- Hide Data Sources & Provenance' : '+ Data Sources & Provenance'}
+            {expanded ? '- Hide Usage & Data Status' : '+ Usage & Data Status'}
           </button>
 
           <div className="provenance-badges-inline tabular-nums">
@@ -98,19 +101,9 @@ export function DataProvenanceFooter({
             </span>
             <span className="provenance-tag">
               {state.assumptions.useIrsStandardRate
-                ? 'IRS IR-2026-29 ($0.76/MI)'
-                : '2026 HILTON / SURPASS RULES'}
+                ? 'IRS IR-2026-29 ($0.76/mi)'
+                : '2026 Hilton / Surpass Rules'}
             </span>
-            {quotaFooterLabel ? (
-              <>
-                <span className="provenance-sep" aria-hidden="true">
-                  ·
-                </span>
-                <span id="footer-serpapi-quota" className="provenance-tag">
-                  {quotaFooterLabel}
-                </span>
-              </>
-            ) : null}
           </div>
         </div>
         {quotaNotice ? (
@@ -128,13 +121,25 @@ export function DataProvenanceFooter({
 
         {expanded ? (
           <div className="provenance-drawer paper-panel">
+            {quotaFooterLabel ? (
+              <div
+                id="footer-serpapi-quota"
+                className="editorial-note tabular-nums"
+                style={{ marginBottom: '1rem', padding: '0.6rem 0.85rem' }}
+              >
+                <strong>Search Usage:</strong> {quotaFooterLabel}
+                {quotaStatus?.quotaReached && quotaStatus.nextUnlockDate
+                  ? ` · Next allotment unlocks ${quotaStatus.nextUnlockDate}`
+                  : ''}
+              </div>
+            ) : null}
             <div className="grid-2" style={{ gap: '1rem 1.75rem' }}>
               <div>
                 <div className="provenance-item-title">Highway Distance &amp; Drive Time</div>
                 <div className="provenance-item-tag">{routeSourceTag}</div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Geocoded via OpenStreetMap Nominatim and routed via OSRM (<code>/api/route</code>,
-                  6-hour cache) with 1.18x Haversine fallback when unreachable.
+                  Highway route distance and drive time estimate (6-hour cache) with automatic
+                  distance fallback when offline.
                 </p>
               </div>
 
@@ -142,8 +147,8 @@ export function DataProvenanceFooter({
                 <div className="provenance-item-title">Retail Gasoline Prices</div>
                 <div className="provenance-item-tag">{gasTag}</div>
                 <p className="field-hint" style={{ margin: '0.2rem 0 0' }}>
-                  Sourced via U.S. EIA Open Data API v2 (<code>/api/gas</code>, 6-hour cache) mapped
-                  to Origin &amp; Destination state PADD regions, or regional baseline.
+                  Estimated regional average fuel price mapped to your origin and destination states
+                  (or live weekly U.S. EIA average when available).
                 </p>
               </div>
 

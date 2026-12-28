@@ -395,8 +395,14 @@ export function rankAirportPairs(params: {
         addedKeys.add(candidate.pairKey);
       }
     }
-  } else if (closestRow) {
-    topRows.push({ ...closestRow, winnerBadge: 'Closest' });
+  } else {
+    const firstNonEmpty =
+      closestRow && !emptySet.has(closestRow.pairKey)
+        ? { ...closestRow, winnerBadge: 'Closest' as PairWinnerBadge }
+        : allRows.find((r) => !emptySet.has(r.pairKey)) ?? null;
+    if (firstNonEmpty) {
+      topRows.push(firstNonEmpty);
+    }
   }
 
   return {
