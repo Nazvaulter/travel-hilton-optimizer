@@ -40,8 +40,10 @@ import {
 } from '../utils/flightStopFilter';
 
 const STORAGE_STATE_KEY = 'hilton_travel_optimizer_2026_v2';
-export const DEFAULTS_MIGRATION_KEY = 'hilton_travel_optimizer_defaults_migration_v1';
-const DEFAULTS_MIGRATION_VERSION = '2026_040c_nonstop_v1';
+export const DEFAULTS_MIGRATION_KEY_V1 = 'hilton_travel_optimizer_defaults_migration_v1';
+export const DEFAULTS_MIGRATION_VERSION_V1 = '2026_040c_nonstop_v1';
+export const DEFAULTS_MIGRATION_KEY = 'hilton_travel_optimizer_defaults_migration_v2';
+export const DEFAULTS_MIGRATION_VERSION = '2026_040c_balanced_v2';
 
 export interface FlightTierSelectionSummary {
   lowerNetFlightMode: 'fly_budget' | 'fly_standard' | null;
@@ -251,12 +253,22 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
     };
   }
 
+  const rawAssumptions = (candidate.assumptions ?? {}) as Partial<GlobalAssumptions>;
+  const mergedPointValuationUsd =
+    typeof rawAssumptions.pointValuationUsd === 'number' &&
+    Number.isFinite(rawAssumptions.pointValuationUsd)
+      ? rawAssumptions.pointValuationUsd
+      : defaults.assumptions.pointValuationUsd;
+  const matchedPreset = matchPointsValuationPresetByUsd(mergedPointValuationUsd);
   const mergedAssumptions: GlobalAssumptions = {
     ...defaults.assumptions,
-    ...(candidate.assumptions ?? {}),
-    pointsValuationPreset: normalizePointsValuationPreset(
-      candidate.assumptions?.pointsValuationPreset ?? defaults.assumptions.pointsValuationPreset,
-    ),
+    ...rawAssumptions,
+    pointValuationUsd: mergedPointValuationUsd,
+    pointsValuationPreset:
+      matchedPreset ??
+      normalizePointsValuationPreset(
+        rawAssumptions.pointsValuationPreset ?? defaults.assumptions.pointsValuationPreset,
+      ),
   };
 
   return {
@@ -303,14 +315,60 @@ function applyOneTimeLegacyDefaultsMigration(raw: unknown): unknown {
   };
 }
 
+function applyV2BalancedMismatchMigration(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const candidate = raw as Partial<OptimizerState>;
+  const rawAssumptions = (candidate.assumptions ?? {}) as Partial<GlobalAssumptions>;
+  const rawCpp = Number(rawAssumptions.pointValuationUsd);
+  const isLegacy050c = Number.isFinite(rawCpp) && Math.abs(rawCpp - 0.005) < 1e-6;
+  const pairedWithBalanced =
+    rawAssumptions.pointsValuationPreset === undefined ||
+    rawAssumptions.pointsValuationPreset === 'balanced';
+
+  if (!isLegacy050c || !pairedWithBalanced) {
+    return raw;
+  }
+
+  return {
+    ...candidate,
+    assumptions: {
+      ...rawAssumptions,
+      pointValuationUsd: 0.004,
+      pointsValuationPreset: 'balanced',
+    },
+  };
+}
+
+export function applyAssumptionsPatch(
+  prev: GlobalAssumptions,
+  patch: Partial<GlobalAssumptions>,
+): GlobalAssumptions {
+  const next: GlobalAssumptions = { ...prev, ...patch };
+  if (patch.pointsValuationPreset !== undefined) {
+    const normalizedPreset = normalizePointsValuationPreset(patch.pointsValuationPreset);
+    next.pointsValuationPreset = normalizedPreset;
+    if (patch.pointValuationUsd === undefined) {
+      next.pointValuationUsd = HILTON_POINT_VALUATION_PRESETS[normalizedPreset].pointValuationUsd;
+    }
+  } else if (patch.pointValuationUsd !== undefined) {
+    const matched = matchPointsValuationPresetByUsd(patch.pointValuationUsd);
+    if (matched) {
+      next.pointsValuationPreset = matched;
+    }
+  }
+  return next;
+}
+
 export function loadInitialState(storage?: Storage): OptimizerState {
   const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
   try {
     const raw = store?.getItem(STORAGE_STATE_KEY);
-    const alreadyMigrated = store?.getItem(DEFAULTS_MIGRATION_KEY) === DEFAULTS_MIGRATION_VERSION;
+    const v2Migrated = store?.getItem(DEFAULTS_MIGRATION_KEY) === DEFAULTS_MIGRATION_VERSION;
+    const v1Migrated =
+      store?.getItem(DEFAULTS_MIGRATION_KEY_V1) === DEFAULTS_MIGRATION_VERSION_V1;
 
     if (!raw) {
-      if (!alreadyMigrated) {
+      if (!v2Migrated) {
         try {
           store?.setItem(DEFAULTS_MIGRATION_KEY, DEFAULTS_MIGRATION_VERSION);
         } catch {
@@ -321,8 +379,10 @@ export function loadInitialState(storage?: Storage): OptimizerState {
     }
 
     const parsed = JSON.parse(raw);
-    if (!alreadyMigrated) {
-      const migratedRaw = applyOneTimeLegacyDefaultsMigration(parsed);
+    if (!v2Migrated) {
+      const migratedRaw = v1Migrated
+        ? applyV2BalancedMismatchMigration(parsed)
+        : applyOneTimeLegacyDefaultsMigration(parsed);
       const merged = mergeWithDefaultState(migratedRaw);
       try {
         store?.setItem(DEFAULTS_MIGRATION_KEY, DEFAULTS_MIGRATION_VERSION);
@@ -467,25 +527,10 @@ export function useOptimizerState() {
   };
 
   const updateAssumptions = (patch: Partial<GlobalAssumptions>) => {
-    setState((prev) => {
-      const next: GlobalAssumptions = { ...prev.assumptions, ...patch };
-      if (patch.pointsValuationPreset !== undefined) {
-        const normalizedPreset = normalizePointsValuationPreset(patch.pointsValuationPreset);
-        next.pointsValuationPreset = normalizedPreset;
-        if (patch.pointValuationUsd === undefined) {
-          next.pointValuationUsd = HILTON_POINT_VALUATION_PRESETS[normalizedPreset].pointValuationUsd;
-        }
-      } else if (patch.pointValuationUsd !== undefined) {
-        const matched = matchPointsValuationPresetByUsd(patch.pointValuationUsd);
-        if (matched) {
-          next.pointsValuationPreset = matched;
-        }
-      }
-      return {
-        ...prev,
-        assumptions: next,
-      };
-    });
+    setState((prev) => ({
+      ...prev,
+      assumptions: applyAssumptionsPatch(prev.assumptions, patch),
+    }));
   };
 
   const updateDrive = (patch: Partial<DriveInputs>) => {

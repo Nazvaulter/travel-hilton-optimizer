@@ -6,11 +6,12 @@ import {
   HILTON_2026_TIERS,
   HILTON_HOTEL_TIER_ORDER,
   HILTON_HOTEL_TIERS,
+  HILTON_POINTS_PERK_COPY,
   HILTON_POINT_VALUATION_PRESET_ORDER,
   HILTON_POINT_VALUATION_PRESETS,
   getHiltonHotelTierForBrand,
   matchPointsValuationPresetByUsd,
-  normalizePointsValuationPreset,
+  resolvePointsValuationLabel,
 } from '../constants/hilton2026';
 import { buildHiltonSearchUrl } from '../services/deepLinks';
 import type {
@@ -130,10 +131,12 @@ export function Tab3HiltonEngine({
   const { hotel, tiersAndMilestones } = results;
   const { cashStay, pointsStay, multipliers, effectiveTier } = hotel;
 
-  const activePresetId = normalizePointsValuationPreset(assumptions.pointsValuationPreset);
-  const activePreset = HILTON_POINT_VALUATION_PRESETS[activePresetId];
   const matchedPresetByUsd = matchPointsValuationPresetByUsd(assumptions.pointValuationUsd);
-  const isCustomValuation = matchedPresetByUsd === null;
+  const activePreset = matchedPresetByUsd
+    ? HILTON_POINT_VALUATION_PRESETS[matchedPresetByUsd]
+    : null;
+  const valuationLabel = resolvePointsValuationLabel(assumptions.pointValuationUsd);
+  const isCustomValuation = activePreset === null;
   const { payCashBelowUsd, usePointsAtOrAboveUsd } = hotel.pointsVerdictThresholds;
   const gaugePointerPct = computeGaugePointerPct(
     hotel.trueNetCppUsd,
@@ -450,8 +453,7 @@ export function Tab3HiltonEngine({
           <div>
             <h3 className="sub-section-title">Cash Stay vs. Points Stay</h3>
             <span className="sub-section-caption tabular-nums">
-              Benchmark: {formatCpp(assumptions.pointValuationUsd)} (
-              {isCustomValuation ? 'Custom' : activePreset.shortLabel})
+              Benchmark: {formatCpp(assumptions.pointValuationUsd)} ({valuationLabel})
             </span>
           </div>
 
@@ -529,16 +531,16 @@ export function Tab3HiltonEngine({
             <ul className="smart-nudges-list" aria-label="Points booking tips">
               {pointsStay.freeNightsApplied > 0 ? (
                 <li id="fifth-night-free-banner" className="smart-nudge-item text-savings">
-                  <strong>5th Night Free active ({effectiveTier.shortName}+):</strong>{' '}
+                  <strong>{HILTON_POINTS_PERK_COPY.fifthNightActiveHeading}</strong>{' '}
                   {pointsStay.freeNightsApplied} free award{' '}
                   {pointsStay.freeNightsApplied === 1 ? 'night' : 'nights'} on your {trip.nights}
-                  -night stay saves {formatPoints(hotel.fifthNightFreePointSavings)}.
+                  -night stay saves {formatPoints(hotel.fifthNightFreePointSavings)} (your
+                  lowest-point night is free).
                 </li>
               ) : null}
               {hotel.showFifthNightNudge ? (
                 <li id="nudge-fifth-night" className="smart-nudge-item">
-                  <strong>4-night trip tip:</strong> A 5th consecutive night on 100% points costs 0
-                  extra points with {effectiveTier.shortName}+ 5th Night Free.
+                  <strong>4-night trip tip:</strong> {HILTON_POINTS_PERK_COPY.fifthNightFourNightTip}
                 </li>
               ) : null}
               {hotel.resortFeeWaiverSavingsUsd > 0 ? (
@@ -549,9 +551,8 @@ export function Tab3HiltonEngine({
                 </li>
               ) : null}
               <li id="nudge-standard-room-rule" className="smart-nudge-item smart-nudge-muted">
-                <strong>Standard Room rule:</strong> 5th Night Free and $0 resort fees apply only
-                to Standard Room Rewards booked 100% with points (not Points &amp; Money or Premium
-                Rooms).
+                <strong>Standard Room rule:</strong>{' '}
+                {HILTON_POINTS_PERK_COPY.standardRoomAndResortFeeRule}
               </li>
             </ul>
           ) : null}
@@ -1231,8 +1232,7 @@ export function Tab3HiltonEngine({
             Tax: {hilton.taxRatePct.toFixed(1)}% | Resort Fee:{' '}
             {hilton.includeResortFee ? `${formatUsd(hilton.dailyResortFee)}/nt` : 'None'} | MyWay
             F&amp;B: {hilton.fnbEnabled ? `${formatUsd(hilton.dailyFnbValuePerPerson)}/guest` : 'Off'}{' '}
-            | Point Value: {formatCpp(assumptions.pointValuationUsd)} (
-            {isCustomValuation ? 'Custom' : activePreset.shortLabel})
+            | Point Value: {formatCpp(assumptions.pointValuationUsd)} ({valuationLabel})
           </span>
         </div>
 
@@ -1335,8 +1335,8 @@ export function Tab3HiltonEngine({
                   <span>Hilton Point Valuation &amp; Verdict Mode</span>
                   <span className="field-hint tabular-nums">
                     {formatCpp(assumptions.pointValuationUsd)} ·{' '}
-                    {isCustomValuation ? 'Custom override' : activePreset.shortLabel} · synced with
-                    Trip Setup
+                    {isCustomValuation ? 'Custom override' : valuationLabel} · synced with Trip
+                    Setup
                   </span>
                 </label>
                 <div className="valuation-preset-row">
@@ -1347,7 +1347,7 @@ export function Tab3HiltonEngine({
                   >
                     {HILTON_POINT_VALUATION_PRESET_ORDER.map((presetId) => {
                       const preset = HILTON_POINT_VALUATION_PRESETS[presetId];
-                      const isActive = !isCustomValuation && activePresetId === presetId;
+                      const isActive = matchedPresetByUsd === presetId;
                       return (
                         <button
                           key={presetId}
@@ -1380,7 +1380,7 @@ export function Tab3HiltonEngine({
                   </div>
                 </div>
                 <span className="field-hint tabular-nums">
-                  {isCustomValuation
+                  {activePreset === null
                     ? `Custom threshold bands: Pay Cash <${lowCentsLabel}¢ · Fair ${lowCentsLabel}¢–${fairHighCentsLabel}¢ · Use Points ${highCentsLabel}¢+`
                     : activePreset.description}
                 </span>

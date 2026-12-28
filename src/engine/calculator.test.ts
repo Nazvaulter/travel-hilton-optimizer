@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   HILTON_2026_POLICY_FLAGS,
+  HILTON_POINTS_PERK_COPY,
   detectHiltonBrandFromPropertyName,
+  resolvePointsValuationLabel,
 } from '../constants/hilton2026';
 import { DEFAULT_OPTIMIZER_STATE } from '../constants/presets';
 import type { OptimizerState } from '../types/optimizer';
@@ -10,7 +12,9 @@ import {
   calculateHotelStayEvaluation,
   calculateOptimizerResults,
   getHiltonPerDollarMultipliers,
+  resolvePointsVerdictThresholds,
 } from './calculator';
+import { buildAnalyticalTakeaways } from '../utils/summaryTakeaways';
 import { formatDriveBreakdownLine } from '../utils/timeContext';
 
 function cloneDefaultState(): OptimizerState {
@@ -873,5 +877,57 @@ describe('2026 Hilton, Card Wallet & Neutral Travel Cost Engine', () => {
     expect(noRestDrive.driveBufferMinutes).toBe(0);
     expect(noRestDrive.driveBufferMinutesPerWay).toBe(0);
     expect(formatDriveBreakdownLine(noRestDrive)).toContain('+ ~0m stops/traffic buffer');
+  });
+
+  it('derives Benchmark preset label and gauge thresholds from actual numeric valuation (Balanced only at 0.40c/pt, Custom when non-preset)', () => {
+    expect(resolvePointsValuationLabel(0.004)).toBe('Balanced');
+    expect(resolvePointsValuationLabel(0.005)).toBe('Saver');
+    expect(resolvePointsValuationLabel(0.0035)).toBe('Burn');
+    expect(resolvePointsValuationLabel(0.0045)).toBe('Custom');
+    expect(resolvePointsValuationLabel(0.006)).toBe('Custom');
+    expect(resolvePointsValuationLabel(0.002)).toBe('Custom');
+    expect(resolvePointsValuationLabel(0)).toBe('Custom');
+
+    // Even if presetId is stale ('balanced') while valuation is 0.005, thresholds stay aligned with 0.50c Saver (<0.45c / 0.45c-0.59c / >=0.60c)
+    const mismatched050 = resolvePointsVerdictThresholds('balanced', 0.005);
+    expect(mismatched050.payCashBelowUsd).toBe(0.0045);
+    expect(mismatched050.usePointsAtOrAboveUsd).toBe(0.006);
+
+    // Balanced (0.40c) thresholds: <0.35c / 0.35c-0.49c / >=0.50c
+    const balancedThresholds = resolvePointsVerdictThresholds('balanced', 0.004);
+    expect(balancedThresholds.payCashBelowUsd).toBe(0.0035);
+    expect(balancedThresholds.usePointsAtOrAboveUsd).toBe(0.005);
+
+    // Burn (0.35c) thresholds: <0.30c / 0.30c-0.44c / >=0.45c
+    const burnThresholds = resolvePointsVerdictThresholds('balanced', 0.0035);
+    expect(burnThresholds.payCashBelowUsd).toBe(0.003);
+    expect(burnThresholds.usePointsAtOrAboveUsd).toBe(0.0045);
+
+    // Custom valuation (0.45c) derives custom bands around 0.45c
+    const customThresholds = resolvePointsVerdictThresholds('balanced', 0.0045);
+    expect(customThresholds.payCashBelowUsd).toBe(0.004);
+    expect(customThresholds.usePointsAtOrAboveUsd).toBe(0.0055);
+  });
+
+  it('uses Silver+ 5th Night Free, lowest-point night is free, and updated Standard Room / resort-fee rule copy', () => {
+    expect(HILTON_POINTS_PERK_COPY.fifthNightActiveHeading).toBe('Silver+ 5th Night Free active:');
+    expect(HILTON_POINTS_PERK_COPY.fifthNightFourNightTip).toContain('Silver+ 5th Night Free');
+    expect(HILTON_POINTS_PERK_COPY.fifthNightFourNightTip).toContain('your lowest-point night is free');
+    expect(HILTON_POINTS_PERK_COPY.fifthNightFourNightTip).not.toContain('Diamond+');
+    expect(HILTON_POINTS_PERK_COPY.fifthNightFourNightTip).not.toContain('costs 0 extra points');
+
+    expect(HILTON_POINTS_PERK_COPY.standardRoomAndResortFeeRule).toBe(
+      '5th Night Free applies to Standard Room Rewards booked 100% with points; $0 resort fees apply to stays booked entirely with points or Free Night Rewards (not Points & Money).',
+    );
+
+    const fourNightState = cloneDefaultState();
+    fourNightState.trip.nights = 4;
+    fourNightState.hilton.selectedTier = 'diamond';
+    const res = calculateOptimizerResults(fourNightState);
+    const takeaways = buildAnalyticalTakeaways(fourNightState, res);
+    expect(takeaways.hotelVerdictText).toContain('Silver+ 5th Night Free');
+    expect(takeaways.hotelVerdictText).toContain('your lowest-point night is free');
+    expect(takeaways.hotelVerdictText).not.toContain('Diamond+ 5th Night Free');
+    expect(takeaways.hotelVerdictText).not.toContain('costs 0 extra points');
   });
 });

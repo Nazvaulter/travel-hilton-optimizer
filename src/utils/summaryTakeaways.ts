@@ -1,3 +1,4 @@
+import { HILTON_POINTS_PERK_COPY } from '../constants/hilton2026';
 import type { OptimizerResults, OptimizerState, TravelModeResult } from '../types/optimizer';
 import { formatHours, formatUsd } from './formatters';
 
@@ -104,7 +105,7 @@ export function buildAnalyticalTakeaways(
       ? ` Cash wins unless points are <= ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
       : '';
   const fifthNightClause = hotel.showFifthNightNudge
-    ? ' 4-night tip: adding a 5th consecutive night on 100% points Standard Room costs 0 extra points.'
+    ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}`
     : '';
   const hotelVerdictText = `${hotel.pointsVerdictLabel} at ${propertyDisplay}. ${hotel.pointsVerdictReason}${breakEvenClause}${fifthNightClause}`;
 
