@@ -24,6 +24,7 @@ import type {
   OptimizerResults,
   OptimizerState,
   SerpQuotaExceededPayload,
+  TabId,
   TravelModeId,
   TripBasics,
 } from '../types/optimizer';
@@ -43,6 +44,7 @@ import {
   formatEachWayHours,
 } from '../utils/timeContext';
 import { NumericInput } from './NumericInput';
+import { StepNavFooter } from './StepNavFooter';
 
 interface Tab2CostEngineProps {
   state: OptimizerState;
@@ -68,7 +70,7 @@ interface Tab2CostEngineProps {
     itinerary: LiveFlightItinerary,
     options?: { slotNotice?: string | null; isOneStopFallback?: boolean },
   ) => void;
-  onGoToTab: (tab: 'setup' | 'hilton' | 'summary') => void;
+  onGoToTab: (tab: TabId) => void;
 }
 
 function getPriceBadgeInfo(level?: string | null): { label: string; className: string } | null {
@@ -123,6 +125,27 @@ export function Tab2CostEngine({
   const [showStandardTime, setShowStandardTime] = useState(false);
 
   const { trip, assumptions, drive, flyBudget, flyStandard, hilton, wallet, chosenMode } = state;
+  const isFamilyStay = trip.lodgingMode === 'family';
+  const effectiveBudgetHomeMode =
+    flyBudget.homeAccessMode === 'parking' && trip.airportParkingMode === 'dropoff'
+      ? 'dropoff'
+      : flyBudget.homeAccessMode;
+  const effectiveStandardHomeMode =
+    flyStandard.homeAccessMode === 'parking' && trip.airportParkingMode === 'dropoff'
+      ? 'dropoff'
+      : flyStandard.homeAccessMode;
+  const effectiveBudgetDestMode =
+    flyBudget.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rental_car'
+      ? 'rental'
+      : flyBudget.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rideshare'
+        ? 'rideshare'
+        : flyBudget.destGroundMode;
+  const effectiveStandardDestMode =
+    flyStandard.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rental_car'
+      ? 'rental'
+      : flyStandard.destGroundMode === 'family_pickup' && trip.destinationTransport === 'rideshare'
+        ? 'rideshare'
+        : flyStandard.destGroundMode;
   const maxStops = normalizeMaxStops(trip.maxStops);
   const noMatchStopLabel = formatNoMatchingFlightsLabel(maxStops);
   const { columns, columnOrder } = results;
@@ -281,7 +304,9 @@ export function Tab2CostEngine({
         </div>
         <div className="foot-line">
           <span>
-            Hotel Cash Gross ({hilton.bookingMode === 'points' ? 'Points Stay' : `${trip.nights}n`})
+            {isFamilyStay
+              ? 'Lodging (Staying with Family)'
+              : `Hotel Cash Gross (${hilton.bookingMode === 'points' ? 'Points Stay' : `${trip.nights}n`})`}
           </span>
           <span className="val">{formatUsd(col.hotelGrossCashUsd, 2)}</span>
         </div>
@@ -547,17 +572,24 @@ export function Tab2CostEngine({
           <h2 className="section-title">Drive vs. Fly Budget vs. Fly Standard</h2>
           <p className="section-deck">
             Equal-footing comparison for {trip.travelers}{' '}
-            {trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} · {trip.nights} nights at{' '}
-            <strong>{hilton.selectedPropertyName || results.hotel.brand.name}</strong> (
-            {hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'}).
+            {trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} · {trip.nights} nights ·{' '}
+            {isFamilyStay ? (
+              <strong>Staying with Family ($0 lodging)</strong>
+            ) : (
+              <>
+                at <strong>{hilton.selectedPropertyName || results.hotel.brand.name}</strong> (
+                {hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'})
+              </>
+            )}
+            .
           </p>
         </div>
         <div style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap' }}>
           <button type="button" className="btn-link" onClick={() => onGoToTab('setup')}>
-            Edit Route &amp; Wallet
+            Edit Route &amp; Setup
           </button>
           <button type="button" className="btn-link" onClick={() => onGoToTab('hilton')}>
-            Configure Hilton Stay
+            {isFamilyStay ? 'Add a Hotel' : 'Configure Hilton Stay'}
           </button>
         </div>
       </div>
@@ -1516,14 +1548,21 @@ export function Tab2CostEngine({
                   <div className="segmented">
                     <button
                       type="button"
-                      className={`seg-btn ${flyBudget.homeAccessMode === 'parking' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveBudgetHomeMode === 'parking' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyBudget({ homeAccessMode: 'parking' })}
                     >
                       Parking
                     </button>
                     <button
                       type="button"
-                      className={`seg-btn ${flyBudget.homeAccessMode === 'rideshare' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveBudgetHomeMode === 'dropoff' ? 'active' : ''}`}
+                      onClick={() => onUpdateFlyBudget({ homeAccessMode: 'dropoff' })}
+                    >
+                      Drop-Off ($0)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${effectiveBudgetHomeMode === 'rideshare' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyBudget({ homeAccessMode: 'rideshare' })}
                     >
                       Rideshare
@@ -1531,7 +1570,15 @@ export function Tab2CostEngine({
                   </div>
                 </div>
 
-                {flyBudget.homeAccessMode === 'parking' ? (
+                {effectiveBudgetHomeMode === 'dropoff' ? (
+                  <div className="ledger-row">
+                    <span className="ledger-row-label">
+                      <span>Home Airport Drop-Off</span>
+                      <span className="ledger-row-sub">Family or friend drop-off &amp; pickup</span>
+                    </span>
+                    <span className="ledger-row-val text-savings">$0.00</span>
+                  </div>
+                ) : effectiveBudgetHomeMode === 'parking' ? (
                   <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
                     <div className="field">
                       <label className="field-label" htmlFor="input-budget-park-days">
@@ -1577,14 +1624,21 @@ export function Tab2CostEngine({
                   <div className="segmented">
                     <button
                       type="button"
-                      className={`seg-btn ${flyBudget.destGroundMode === 'rental' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveBudgetDestMode === 'family_pickup' ? 'active' : ''}`}
+                      onClick={() => onUpdateFlyBudget({ destGroundMode: 'family_pickup' })}
+                    >
+                      Family Pickup ($0)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${effectiveBudgetDestMode === 'rental' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyBudget({ destGroundMode: 'rental' })}
                     >
                       Rental Car
                     </button>
                     <button
                       type="button"
-                      className={`seg-btn ${flyBudget.destGroundMode === 'rideshare' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveBudgetDestMode === 'rideshare' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyBudget({ destGroundMode: 'rideshare' })}
                     >
                       Rideshare
@@ -1592,7 +1646,15 @@ export function Tab2CostEngine({
                   </div>
                 </div>
 
-                {flyBudget.destGroundMode === 'rideshare' ? (
+                {effectiveBudgetDestMode === 'family_pickup' ? (
+                  <div className="ledger-row">
+                    <span className="ledger-row-label">
+                      <span>Family Pickup / Borrow Car</span>
+                      <span className="ledger-row-sub">No rental car or rideshare needed</span>
+                    </span>
+                    <span className="ledger-row-val text-savings">$0.00</span>
+                  </div>
+                ) : effectiveBudgetDestMode === 'rideshare' ? (
                   <div className="ledger-row">
                     <label className="ledger-row-label" htmlFor="input-budget-dest-rideshare">
                       <span>Destination Rideshare</span>
@@ -1882,14 +1944,21 @@ export function Tab2CostEngine({
                   <div className="segmented">
                     <button
                       type="button"
-                      className={`seg-btn ${flyStandard.homeAccessMode === 'parking' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveStandardHomeMode === 'parking' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyStandard({ homeAccessMode: 'parking' })}
                     >
                       Parking
                     </button>
                     <button
                       type="button"
-                      className={`seg-btn ${flyStandard.homeAccessMode === 'rideshare' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveStandardHomeMode === 'dropoff' ? 'active' : ''}`}
+                      onClick={() => onUpdateFlyStandard({ homeAccessMode: 'dropoff' })}
+                    >
+                      Drop-Off ($0)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${effectiveStandardHomeMode === 'rideshare' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyStandard({ homeAccessMode: 'rideshare' })}
                     >
                       Rideshare
@@ -1897,7 +1966,15 @@ export function Tab2CostEngine({
                   </div>
                 </div>
 
-                {flyStandard.homeAccessMode === 'parking' ? (
+                {effectiveStandardHomeMode === 'dropoff' ? (
+                  <div className="ledger-row">
+                    <span className="ledger-row-label">
+                      <span>Home Airport Drop-Off</span>
+                      <span className="ledger-row-sub">Family or friend drop-off &amp; pickup</span>
+                    </span>
+                    <span className="ledger-row-val text-savings">$0.00</span>
+                  </div>
+                ) : effectiveStandardHomeMode === 'parking' ? (
                   <div className="grid-2" style={{ gap: '0.65rem', padding: '0.55rem 0', borderBottom: '1px solid var(--rule-hairline)' }}>
                     <div className="field">
                       <label className="field-label" htmlFor="input-standard-park-days">
@@ -1943,14 +2020,21 @@ export function Tab2CostEngine({
                   <div className="segmented">
                     <button
                       type="button"
-                      className={`seg-btn ${flyStandard.destGroundMode === 'rental' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveStandardDestMode === 'family_pickup' ? 'active' : ''}`}
+                      onClick={() => onUpdateFlyStandard({ destGroundMode: 'family_pickup' })}
+                    >
+                      Family Pickup ($0)
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${effectiveStandardDestMode === 'rental' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyStandard({ destGroundMode: 'rental' })}
                     >
                       Rental Car
                     </button>
                     <button
                       type="button"
-                      className={`seg-btn ${flyStandard.destGroundMode === 'rideshare' ? 'active' : ''}`}
+                      className={`seg-btn ${effectiveStandardDestMode === 'rideshare' ? 'active' : ''}`}
                       onClick={() => onUpdateFlyStandard({ destGroundMode: 'rideshare' })}
                     >
                       Rideshare
@@ -1958,7 +2042,15 @@ export function Tab2CostEngine({
                   </div>
                 </div>
 
-                {flyStandard.destGroundMode === 'rideshare' ? (
+                {effectiveStandardDestMode === 'family_pickup' ? (
+                  <div className="ledger-row">
+                    <span className="ledger-row-label">
+                      <span>Family Pickup / Borrow Car</span>
+                      <span className="ledger-row-sub">No rental car or rideshare needed</span>
+                    </span>
+                    <span className="ledger-row-val text-savings">$0.00</span>
+                  </div>
+                ) : effectiveStandardDestMode === 'rideshare' ? (
                   <div className="ledger-row">
                     <label className="ledger-row-label" htmlFor="input-standard-dest-rideshare">
                       <span>Destination Rideshare</span>
@@ -2122,6 +2214,12 @@ export function Tab2CostEngine({
           </div>
         </div>
       </section>
+
+      <StepNavFooter
+        currentTab="compare"
+        lodgingMode={trip.lodgingMode}
+        onGoToTab={onGoToTab}
+      />
     </div>
   );
 }

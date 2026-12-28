@@ -5,7 +5,6 @@ import {
 import type {
   OptimizerResults,
   OptimizerState,
-  SerpQuotaStatusResponse,
   TabId,
   TravelModeId,
 } from '../types/optimizer';
@@ -17,7 +16,6 @@ interface StickyHeaderProps {
   onSelectCompareMode?: (mode: TravelModeId) => void;
   onRefreshLive: () => void;
   isRefreshingLive: boolean;
-  quotaStatus?: SerpQuotaStatusResponse | null;
   state: OptimizerState;
   results: OptimizerResults;
   flightSelection?: FlightTierSelectionSummary;
@@ -36,12 +34,12 @@ export function StickyHeader({
   onSelectCompareMode,
   onRefreshLive,
   isRefreshingLive,
-  quotaStatus,
   state,
   results,
   flightSelection: providedSelection,
 }: StickyHeaderProps) {
   const { trip, chosenMode } = state;
+  const isFamilyStay = trip.lodgingMode === 'family';
   const flightSelection = providedSelection ?? resolveFlightTierSelection(results, chosenMode);
   const bothFlightsValid =
     !results.columns.fly_budget.noMatchingFlightsLabel &&
@@ -49,12 +47,11 @@ export function StickyHeader({
   const showLowerNetTag =
     bothFlightsValid && Math.abs(flightSelection.budgetExtraOverStandardNetUsd) > 0.5;
 
-  const quotaInlineLabel =
-    quotaStatus?.status === 'ok'
-      ? quotaStatus.quotaReached
-        ? `Live searches: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · unlocks ${quotaStatus.nextUnlockDate}`
-        : `Live searches: ${quotaStatus.used}/${quotaStatus.weekCeiling} ${quotaStatus.week === 'reserve' ? 'reserve' : 'this week'} · ${quotaStatus.monthlyUsed}/${quotaStatus.monthlyLimit} month`
-      : null;
+  const tabs = TABS.map((tab) =>
+    tab.id === 'hilton' && isFamilyStay
+      ? { id: tab.id, desktopLabel: 'Hilton (Skipped)', mobileLabel: 'Hilton (Skipped)' }
+      : tab,
+  );
 
   return (
     <header className="masthead">
@@ -77,15 +74,6 @@ export function StickyHeader({
             >
               {isRefreshingLive ? 'Refreshing Live Data...' : 'Refresh Live Data'}
             </button>
-            {quotaInlineLabel ? (
-              <span
-                id="header-serpapi-quota"
-                className="field-hint tabular-nums"
-                style={{ fontSize: '0.78rem' }}
-              >
-                {quotaInlineLabel}
-              </span>
-            ) : null}
           </div>
         </div>
 
@@ -137,18 +125,15 @@ export function StickyHeader({
                   <>
                     <div className="masthead-mode-costs">
                       <span className="masthead-cash-val">
-                        {formatUsd(col.postCreditCashOutOfPocketUsd)} cash
-                      </span>
-                      <span className="masthead-cost-sep" aria-hidden="true">
-                        /
+                        {formatUsd(col.postCreditCashOutOfPocketUsd)} out-of-pocket
                       </span>
                       <span className="masthead-net-val">
-                        {formatUsd(col.netEffectiveCostUsd)} net
+                        ({formatUsd(col.netEffectiveCostUsd)} after rewards)
                       </span>
                       <span className="masthead-rt-tag">RT total</span>
                       {trip.travelers === 2 ? (
                         <span className="masthead-per-person">
-                          ({formatUsd(col.netEffectiveCostUsd / 2)}/ea)
+                          · {formatUsd(col.netEffectiveCostUsd / 2)}/ea
                         </span>
                       ) : null}
                     </div>
@@ -177,8 +162,9 @@ export function StickyHeader({
 
         {/* Single-Row 4-Tab Bar */}
         <nav className="tab-nav" role="tablist" aria-label="Optimizer Sections">
-          {TABS.map((tab) => {
+          {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
+            const isSkipped = tab.id === 'hilton' && isFamilyStay;
             return (
               <button
                 key={tab.id}
@@ -186,7 +172,7 @@ export function StickyHeader({
                 role="tab"
                 type="button"
                 aria-selected={isActive}
-                className={`tab-item ${isActive ? 'active' : ''}`}
+                className={`tab-item ${isActive ? 'active' : ''} ${isSkipped ? 'tab-skipped' : ''}`}
                 onClick={() => onSelectTab(tab.id)}
               >
                 <span className="tab-label-full">{tab.desktopLabel}</span>

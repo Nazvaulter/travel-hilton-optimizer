@@ -14,7 +14,9 @@ import {
 } from '../constants/presets';
 import { getAirlineFeeProfile } from '../data/airlineFees';
 import type {
+  AirportParkingMode,
   CarrierId,
+  DestinationTransportMode,
   DriveInputs,
   FlyBudgetInputs,
   FlyStandardInputs,
@@ -23,6 +25,7 @@ import type {
   HiltonStayInputs,
   LiveFlightItinerary,
   LiveHotelProperty,
+  LodgingMode,
   NearbyHiltonProperty,
   OptimizerResults,
   OptimizerState,
@@ -142,6 +145,55 @@ function normalizeTravelers(val: unknown): 1 | 2 {
   return 2;
 }
 
+function normalizeLodgingMode(val: unknown): LodgingMode {
+  return val === 'family' ? 'family' : 'hotel';
+}
+
+function normalizeDestinationTransport(val: unknown): DestinationTransportMode {
+  if (val === 'rental_car' || val === 'rideshare' || val === 'family_pickup') return val;
+  return 'family_pickup';
+}
+
+function normalizeAirportParkingMode(val: unknown): AirportParkingMode {
+  return val === 'dropoff' ? 'dropoff' : 'park';
+}
+
+function mapDestinationTransportToDestGround(
+  mode: DestinationTransportMode,
+): 'family_pickup' | 'rental' | 'rideshare' {
+  if (mode === 'rental_car') return 'rental';
+  if (mode === 'rideshare') return 'rideshare';
+  return 'family_pickup';
+}
+
+function mapAirportParkingToHomeAccess(mode: AirportParkingMode): 'parking' | 'dropoff' {
+  return mode === 'dropoff' ? 'dropoff' : 'parking';
+}
+
+export function deriveTripNightsFromDates(startDate: string, endDate: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    return null;
+  }
+  const [sy, sm, sd] = startDate.split('-').map(Number);
+  const [ey, em, ed] = endDate.split('-').map(Number);
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+  const diffDays = Math.round((endMs - startMs) / 86_400_000);
+  if (diffDays < 1) return null;
+  return Math.min(60, diffDays);
+}
+
+function addDaysIsoUtc(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate(),
+  ).padStart(2, '0')}`;
+}
+
 export function mergeWithDefaultState(raw: unknown): OptimizerState {
   const defaults = createDefaultOptimizerState();
   if (!raw || typeof raw !== 'object') {
@@ -156,11 +208,30 @@ export function mergeWithDefaultState(raw: unknown): OptimizerState {
       ? candidate.chosenMode
       : null;
 
+  const inferredDestTransport: DestinationTransportMode =
+    rawTrip.destinationTransport !== undefined
+      ? normalizeDestinationTransport(rawTrip.destinationTransport)
+      : candidate.flyStandard?.destGroundMode === 'rental'
+        ? 'rental_car'
+        : candidate.flyStandard?.destGroundMode === 'rideshare'
+          ? 'rideshare'
+          : defaults.trip.destinationTransport;
+
+  const inferredAirportParking: AirportParkingMode =
+    rawTrip.airportParkingMode !== undefined
+      ? normalizeAirportParkingMode(rawTrip.airportParkingMode)
+      : candidate.flyStandard?.homeAccessMode === 'dropoff'
+        ? 'dropoff'
+        : defaults.trip.airportParkingMode;
+
   const mergedTrip: TripBasics = {
     ...defaults.trip,
     ...rawTrip,
     travelers: normalizeTravelers(rawTrip.travelers ?? defaults.trip.travelers),
     maxStops: normalizeMaxStops(rawTrip.maxStops ?? defaults.trip.maxStops),
+    lodgingMode: normalizeLodgingMode(rawTrip.lodgingMode ?? defaults.trip.lodgingMode),
+    destinationTransport: inferredDestTransport,
+    airportParkingMode: inferredAirportParking,
   };
 
   // Auto-roll stale past dates (e.g. from older localStorage snapshots) to today + 30 days
@@ -409,6 +480,157 @@ function detectQuartersSpanned(startDate: string, endDate: string): 1 | 2 {
   return endKey > startKey ? 2 : 1;
 }
 
+export function applyTripPatch(prev: OptimizerState, patch: Partial<TripBasics>): OptimizerState {
+  const nextTrip: TripBasics = {
+    ...prev.trip,
+    ...patch,
+    travelers:
+      patch.travelers !== undefined
+        ? normalizeTravelers(patch.travelers)
+        : prev.trip.travelers,
+    maxStops:
+      patch.maxStops !== undefined
+        ? normalizeMaxStops(patch.maxStops)
+        : normalizeMaxStops(prev.trip.maxStops),
+    lodgingMode:
+      patch.lodgingMode !== undefined
+        ? normalizeLodgingMode(patch.lodgingMode)
+        : normalizeLodgingMode(prev.trip.lodgingMode),
+    destinationTransport:
+      patch.destinationTransport !== undefined
+        ? normalizeDestinationTransport(patch.destinationTransport)
+        : normalizeDestinationTransport(prev.trip.destinationTransport),
+    airportParkingMode:
+      patch.airportParkingMode !== undefined
+        ? normalizeAirportParkingMode(patch.airportParkingMode)
+        : normalizeAirportParkingMode(prev.trip.airportParkingMode),
+  };
+
+  let nextFlyBudget = prev.flyBudget;
+  let nextFlyStandard = prev.flyStandard;
+
+  if (typeof patch.nights === 'number') {
+    const safeNights = Math.max(1, Math.min(60, Math.round(patch.nights)));
+    nextTrip.nights = safeNights;
+    if (patch.endDate === undefined && /^\d{4}-\d{2}-\d{2}$/.test(nextTrip.startDate)) {
+      nextTrip.endDate = addDaysIsoUtc(nextTrip.startDate, safeNights);
+    }
+  } else if (typeof patch.startDate === 'string' || typeof patch.endDate === 'string') {
+    const derivedNights = deriveTripNightsFromDates(nextTrip.startDate, nextTrip.endDate);
+    if (derivedNights !== null) {
+      nextTrip.nights = derivedNights;
+    } else if (
+      typeof patch.startDate === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(nextTrip.startDate)
+    ) {
+      const keepNights = Math.max(1, Math.round(prev.trip.nights));
+      nextTrip.nights = keepNights;
+      nextTrip.endDate = addDaysIsoUtc(nextTrip.startDate, keepNights);
+    }
+  }
+
+  if (nextTrip.nights !== prev.trip.nights) {
+    const prevDefaultDays = prev.trip.nights + 1;
+    const nextDefaultDays = Math.max(1, Math.round(nextTrip.nights)) + 1;
+    if (
+      prev.flyBudget.airportParkingDays === prevDefaultDays ||
+      prev.flyBudget.airportParkingDays === prev.trip.nights
+    ) {
+      nextFlyBudget = { ...nextFlyBudget, airportParkingDays: nextDefaultDays };
+    }
+    if (
+      prev.flyStandard.airportParkingDays === prevDefaultDays ||
+      prev.flyStandard.airportParkingDays === prev.trip.nights
+    ) {
+      nextFlyStandard = { ...nextFlyStandard, airportParkingDays: nextDefaultDays };
+    }
+  }
+
+  if (patch.destinationTransport !== undefined) {
+    const mappedGround = mapDestinationTransportToDestGround(nextTrip.destinationTransport);
+    nextFlyBudget = { ...nextFlyBudget, destGroundMode: mappedGround };
+    nextFlyStandard = { ...nextFlyStandard, destGroundMode: mappedGround };
+  }
+
+  if (patch.airportParkingMode !== undefined) {
+    const mappedHome = mapAirportParkingToHomeAccess(nextTrip.airportParkingMode);
+    nextFlyBudget = { ...nextFlyBudget, homeAccessMode: mappedHome };
+    nextFlyStandard = { ...nextFlyStandard, homeAccessMode: mappedHome };
+  }
+
+  if (
+    (typeof patch.startDate === 'string' ||
+      typeof patch.endDate === 'string' ||
+      typeof patch.nights === 'number') &&
+    patch.quartersSpanned === undefined
+  ) {
+    nextTrip.quartersSpanned = detectQuartersSpanned(nextTrip.startDate, nextTrip.endDate);
+  }
+
+  return {
+    ...prev,
+    trip: nextTrip,
+    flyBudget: nextFlyBudget,
+    flyStandard: nextFlyStandard,
+  };
+}
+
+export function swapTripRoute(prev: OptimizerState): OptimizerState {
+  const nextOrigin = prev.trip.destination;
+  const nextDest = prev.trip.origin;
+  const originCity = nextOrigin.split(',')[0]?.trim() || 'Origin';
+  const destCity = nextDest.split(',')[0]?.trim() || 'Destination';
+
+  const nextTrip: TripBasics = {
+    ...prev.trip,
+    tripName: `${originCity} to ${destCity}`,
+    origin: nextOrigin,
+    destination: nextDest,
+    originLat: prev.trip.destLat,
+    originLng: prev.trip.destLng,
+    originState: prev.trip.destState,
+    originAirportIata: prev.trip.destAirportIata,
+    destLat: prev.trip.originLat,
+    destLng: prev.trip.originLng,
+    destState: prev.trip.originState,
+    destAirportIata: prev.trip.originAirportIata,
+  };
+
+  // Clear stale live SerpApi itinerary IDs from the reversed direction so cached reversed flights
+  // can rehydrate cleanly (0 SerpApi credits) while preserving any manual fare entries.
+  const nextFlyBudget: FlyBudgetInputs =
+    prev.flyBudget.fareSource === 'live_serpapi'
+      ? {
+          ...prev.flyBudget,
+          fareSource: 'manual',
+          selectedItineraryId: null,
+          priceInsightLevel: null,
+          slotNotice: null,
+          flightNumbersLabel: undefined,
+          roundTripFarePerPerson: 0,
+        }
+      : prev.flyBudget;
+
+  const nextFlyStandard: FlyStandardInputs =
+    prev.flyStandard.fareSource === 'live_serpapi'
+      ? {
+          ...prev.flyStandard,
+          fareSource: 'manual',
+          selectedItineraryId: null,
+          priceInsightLevel: null,
+          flightNumbersLabel: undefined,
+          roundTripFarePerPerson: 0,
+        }
+      : prev.flyStandard;
+
+  return {
+    ...prev,
+    trip: nextTrip,
+    flyBudget: nextFlyBudget,
+    flyStandard: nextFlyStandard,
+  };
+}
+
 export function useOptimizerState() {
   const [state, setState] = useState<OptimizerState>(() => loadInitialState());
 
@@ -474,56 +696,11 @@ export function useOptimizerState() {
   };
 
   const updateTrip = (patch: Partial<TripBasics>) => {
-    setState((prev) => {
-      const nextTrip: TripBasics = {
-        ...prev.trip,
-        ...patch,
-        travelers:
-          patch.travelers !== undefined
-            ? normalizeTravelers(patch.travelers)
-            : prev.trip.travelers,
-        maxStops:
-          patch.maxStops !== undefined
-            ? normalizeMaxStops(patch.maxStops)
-            : normalizeMaxStops(prev.trip.maxStops),
-      };
-      let nextFlyBudget = prev.flyBudget;
-      let nextFlyStandard = prev.flyStandard;
+    setState((prev) => applyTripPatch(prev, patch));
+  };
 
-      if (typeof patch.nights === 'number') {
-        const prevDefaultDays = prev.trip.nights + 1;
-        const safeNights = Math.max(1, Math.round(patch.nights));
-        const nextDefaultDays = safeNights + 1;
-        if (prev.flyBudget.airportParkingDays === prevDefaultDays) {
-          nextFlyBudget = { ...prev.flyBudget, airportParkingDays: nextDefaultDays };
-        }
-        if (prev.flyStandard.airportParkingDays === prevDefaultDays) {
-          nextFlyStandard = { ...prev.flyStandard, airportParkingDays: nextDefaultDays };
-        }
-        if (patch.endDate === undefined && /^\d{4}-\d{2}-\d{2}$/.test(nextTrip.startDate)) {
-          const [y, m, d] = nextTrip.startDate.split('-').map(Number);
-          const dt = new Date(Date.UTC(y, m - 1, d + safeNights));
-          nextTrip.endDate = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(
-            2,
-            '0',
-          )}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-        }
-      }
-
-      if (
-        (typeof patch.startDate === 'string' || typeof patch.endDate === 'string') &&
-        patch.quartersSpanned === undefined
-      ) {
-        nextTrip.quartersSpanned = detectQuartersSpanned(nextTrip.startDate, nextTrip.endDate);
-      }
-
-      return {
-        ...prev,
-        trip: nextTrip,
-        flyBudget: nextFlyBudget,
-        flyStandard: nextFlyStandard,
-      };
-    });
+  const swapRoute = () => {
+    setState((prev) => swapTripRoute(prev));
   };
 
   const updateAssumptions = (patch: Partial<GlobalAssumptions>) => {
@@ -826,6 +1003,7 @@ export function useOptimizerState() {
     selectChosenMode,
     updateWallet,
     updateTrip,
+    swapRoute,
     updateAssumptions,
     updateDrive,
     updateFlyBudget,
@@ -939,18 +1117,35 @@ export function buildTextSummary(state: OptimizerState, results: OptimizerResult
   const originDisplay = formatPlaceDisplay(state.trip.origin) || state.trip.origin;
   const destDisplay = formatPlaceDisplay(state.trip.destination) || state.trip.destination;
   const takeaways = buildAnalyticalTakeaways(state, results);
+  const isFamilyStay = state.trip.lodgingMode === 'family';
+
+  const takeawayLines = isFamilyStay
+    ? [
+        `1. Total Trip Cost (Drive vs. Fly — RT): ${takeaways.totalTripCostText}`,
+        `2. Time Tradeoff (Is Flying Worth It?): ${takeaways.timeTradeoffMainLine}`,
+        ...(takeaways.timeTradeoffGutCheckLine ? [`   ${takeaways.timeTradeoffGutCheckLine}`] : []),
+      ]
+    : [
+        `1. Total Trip Cost (Drive vs. Fly — RT): ${takeaways.totalTripCostText}`,
+        ...(takeaways.hotelVerdictText
+          ? [`2. Hotel Verdict (Cash vs. Points): ${takeaways.hotelVerdictText}`]
+          : []),
+        `3. Time Tradeoff (Is Flying Worth It?): ${takeaways.timeTradeoffMainLine}`,
+        ...(takeaways.timeTradeoffGutCheckLine ? [`   ${takeaways.timeTradeoffGutCheckLine}`] : []),
+      ];
 
   const lines = [
     `=== ${state.trip.tripName} (${originDisplay} -> ${destDisplay}) ===`,
-    `Party: ${state.trip.travelers} adult(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`,
+    `Party: ${state.trip.travelers} adult(s) | ${state.trip.nights} nights | ${state.trip.roundTripMiles} mi RT${
+      isFamilyStay ? '' : ` | CPP: ${formatCpp(state.assumptions.pointValuationUsd)}`
+    }`,
     `Selection: ${chosenLabel}`,
-    `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`,
+    isFamilyStay
+      ? 'Lodging: Staying with Family ($0)'
+      : `Hilton Property & Tier: ${state.hilton.selectedPropertyName || hotel.brand.name} (${hotel.brand.basePointsPerDollar}x) | Effective Tier: ${hotel.effectiveTier.name} | Total Cash Earn: ${hotel.multipliers.totalPerDollar}x`,
     '',
     '--- Analytical Takeaways ---',
-    `1. Total Trip Cost (Drive vs. Fly — RT): ${takeaways.totalTripCostText}`,
-    `2. Hotel Verdict (Cash vs. Points): ${takeaways.hotelVerdictText}`,
-    `3. Time Tradeoff (Is Flying Worth It?): ${takeaways.timeTradeoffMainLine}`,
-    ...(takeaways.timeTradeoffGutCheckLine ? [`   ${takeaways.timeTradeoffGutCheckLine}`] : []),
+    ...takeawayLines,
     '',
     '--- Side-by-Side Comparison (RT Totals) ---',
     ...results.columnOrder.map((col) => {

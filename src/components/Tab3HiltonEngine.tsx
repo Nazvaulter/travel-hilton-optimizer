@@ -26,6 +26,8 @@ import type {
   OptimizerResults,
   OptimizerState,
   SerpQuotaExceededPayload,
+  TabId,
+  TripBasics,
   YtdStatusInputs,
 } from '../types/optimizer';
 import { formatCpp, formatPlaceDisplay, formatPoints, formatUsd } from '../utils/formatters';
@@ -34,6 +36,7 @@ import {
   shouldShowTierEstimateSanityHint,
 } from '../utils/hiltonPropertyMatcher';
 import { NumericInput } from './NumericInput';
+import { StepNavFooter } from './StepNavFooter';
 
 interface Tab3HiltonEngineProps {
   state: OptimizerState;
@@ -49,8 +52,10 @@ interface Tab3HiltonEngineProps {
   onApplyNearbyHilton: (property: NearbyHiltonProperty) => void;
   onApplyTierQuickEstimate: (tierId: HiltonHotelTierId) => void;
   onApplyHotelProperty: (property: LiveHotelProperty) => void;
+  onUpdateTrip: (patch: Partial<TripBasics>) => void;
   onUpdateAssumptions: (patch: Partial<GlobalAssumptions>) => void;
   onUpdateYtd: (patch: Partial<YtdStatusInputs>) => void;
+  onGoToTab: (tab: TabId) => void;
 }
 
 const STANDARD_10X_BRANDS = HILTON_2026_BRANDS.filter((b) => b.basePointsPerDollar === 10);
@@ -120,8 +125,10 @@ export function Tab3HiltonEngine({
   onApplyNearbyHilton,
   onApplyTierQuickEstimate,
   onApplyHotelProperty,
+  onUpdateTrip,
   onUpdateAssumptions,
   onUpdateYtd,
+  onGoToTab,
 }: Tab3HiltonEngineProps) {
   const [showStayTuning, setShowStayTuning] = useState(false);
   const [showCardAndYtd, setShowCardAndYtd] = useState(false);
@@ -239,6 +246,40 @@ export function Tab3HiltonEngine({
       }),
     [trip.destination, trip.startDate, trip.endDate, trip.nights, trip.travelers, hilton.bookingMode],
   );
+
+  if (trip.lodgingMode === 'family') {
+    return (
+      <div className="container-medium editorial-stack">
+        <div className="section-head">
+          <div>
+            <span className="section-eyebrow">Step 3 of 4 · Skipped</span>
+            <h2 className="section-title">Hilton &amp; Surpass (Skipped)</h2>
+          </div>
+        </div>
+
+        <section id="hilton-skipped-card" className="paper-panel skipped-hotel-card">
+          <p className="skipped-hotel-text">
+            Staying with Family — Destination hotel costs, Hilton points, and dining/card credits
+            are set to $0.
+          </p>
+          <button
+            id="btn-need-hotel-instead"
+            type="button"
+            className="btn btn-primary step-nav-btn"
+            onClick={() => onUpdateTrip({ lodgingMode: 'hotel' })}
+          >
+            Need a hotel instead?
+          </button>
+        </section>
+
+        <StepNavFooter
+          currentTab="hilton"
+          lodgingMode={trip.lodgingMode}
+          onGoToTab={onGoToTab}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="container-medium editorial-stack">
@@ -443,6 +484,12 @@ export function Tab3HiltonEngine({
               <option value={1}>1 Unused Quarter ($50 max statement credit)</option>
               <option value={2}>2 Unused Quarters / Split Deposit ($100 max statement credit)</option>
             </select>
+            {trip.quartersSpanned === 2 ? (
+              <span id="hilton-two-quarter-guidance" className="field-hint text-savings">
+                Your trip dates span 2 calendar quarters — up to two $50 Surpass credits ($100
+                total) may apply if charges post in each quarter.
+              </span>
+            ) : null}
           </div>
         </div>
       </section>
@@ -1614,6 +1661,12 @@ export function Tab3HiltonEngine({
           </div>
         ) : null}
       </section>
+
+      <StepNavFooter
+        currentTab="hilton"
+        lodgingMode={trip.lodgingMode}
+        onGoToTab={onGoToTab}
+      />
     </div>
   );
 }

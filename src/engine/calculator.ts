@@ -11,10 +11,12 @@ import {
 import { resolveCarrierBagAndSeatFees } from '../data/airlineFees';
 import type {
   AirportAccessMode,
+  AirportParkingMode,
   BookingMode,
   BreakEvenAnalysis,
   ColumnBreakdownLine,
   DestGroundMode,
+  DestinationTransportMode,
   HiltonTierId,
   HiltonTierRule,
   HotelEvaluationSummary,
@@ -262,6 +264,67 @@ export function calculateHotelStayEvaluation(state: OptimizerState): HotelEvalua
     effectiveTier.id,
     useSurpassForHotel,
   );
+
+  // Staying with Family / No Hotel mode: zero out all destination lodging, taxes, resort fees,
+  // Hilton points earned/redeemed, F&B/breakfast credits, and Surpass quarterly credits.
+  if (trip.lodgingMode === 'family') {
+    const buildZeroStay = (mode: BookingMode): HotelStayValuation => ({
+      mode,
+      nights,
+      roomSubtotalUsd: 0,
+      taxesUsd: 0,
+      resortFeesUsd: 0,
+      grossHotelCashUsd: 0,
+      availableSurpassCreditUsd: 0,
+      surpassCreditAppliedUsd: 0,
+      hotelCashAfterCreditUsd: 0,
+      amortizedCardFeeUsd: 0,
+      eligibleBaseSpendUsd: 0,
+      basePointsEarned: 0,
+      eliteBonusPointsEarned: 0,
+      brandBonusPointsEarned: 0,
+      surpassCardPointsEarned: 0,
+      totalHotelPointsEarned: 0,
+      hotelPointsEarnedValueUsd: 0,
+      freeNightsApplied: 0,
+      paidPointNights: 0,
+      totalPointsRedeemed: 0,
+      pointsRedeemedValueUsd: 0,
+      fnbEligibleGuests: 0,
+      fnbCreditValueUsd: 0,
+      netEffectiveHotelCostUsd: 0,
+    });
+    const zeroCashStay = buildZeroStay('cash');
+    const zeroPointsStay = buildZeroStay('points');
+    const pointsVerdictThresholds = resolvePointsVerdictThresholds(
+      assumptions.pointsValuationPreset,
+      pointValuationUsd,
+    );
+    return {
+      brand,
+      selectedTier,
+      effectiveTier,
+      tierUpgradedReason,
+      multipliers,
+      cashStay: zeroCashStay,
+      pointsStay: zeroPointsStay,
+      activeStay: zeroCashStay,
+      headlineCppUsd: 0,
+      trueNetCppUsd: 0,
+      pointsVerdict: 'pay_cash',
+      pointsVerdictLabel: 'Staying with Family',
+      pointsVerdictReason: 'Lodging is set to Staying with Family ($0).',
+      pointsVerdictThresholds,
+      breakEvenPointsTotal: 0,
+      breakEvenPointsPerNight: 0,
+      resortFeeWaiverSavingsUsd: 0,
+      showFifthNightNudge: false,
+      recommendedBookingMode: 'cash',
+      cashVsPointsNetDeltaUsd: 0,
+      resortFeeSavingsOnPointsUsd: 0,
+      fifthNightFreePointSavings: 0,
+    };
+  }
 
   const unusedQuarters = Math.max(0, Math.min(2, Math.round(hilton.unusedQuarterlyCreditsCount)));
   const availableSurpassCreditUsd = useSurpassForHotel
@@ -516,6 +579,27 @@ interface FlightGroundCalculation {
   cardSpendUsd: number;
 }
 
+function resolveEffectiveHomeAccessMode(
+  tripMode: AirportParkingMode | undefined,
+  colMode: AirportAccessMode,
+): AirportAccessMode {
+  if (colMode === 'parking' && tripMode === 'dropoff') {
+    return 'dropoff';
+  }
+  return colMode;
+}
+
+function resolveEffectiveDestGroundMode(
+  tripMode: DestinationTransportMode | undefined,
+  colMode: DestGroundMode,
+): DestGroundMode {
+  if (colMode === 'family_pickup') {
+    if (tripMode === 'rental_car') return 'rental';
+    if (tripMode === 'rideshare') return 'rideshare';
+  }
+  return colMode;
+}
+
 function calculateFlightGroundAndAccess(params: {
   nights: number;
   homeAccessMode: AirportAccessMode;
@@ -549,24 +633,30 @@ function calculateFlightGroundAndAccess(params: {
 
   const parkingDays = Math.max(0, clampNonNegative(airportParkingDays));
   const homeAccessUsd =
-    homeAccessMode === 'parking'
-      ? parkingDays * clampNonNegative(airportDailyParkingRate)
-      : clampNonNegative(homeAirportRideshareRT);
+    homeAccessMode === 'dropoff'
+      ? 0
+      : homeAccessMode === 'parking'
+        ? parkingDays * clampNonNegative(airportDailyParkingRate)
+        : clampNonNegative(homeAirportRideshareRT);
 
-  const homeAccessPoints = useSurpassCard
-    ? Math.round(homeAccessUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
-    : 0;
+  const homeAccessPoints =
+    useSurpassCard && homeAccessUsd > 0
+      ? Math.round(homeAccessUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
+      : 0;
 
   const lines: ColumnBreakdownLine[] = [
     {
       key: 'home_access',
       label:
-        homeAccessMode === 'parking'
-          ? `Home Airport Parking (${parkingDays}d)`
-          : 'Home Airport Rideshare / Transit',
+        homeAccessMode === 'dropoff'
+          ? 'Home Airport Drop-Off'
+          : homeAccessMode === 'parking'
+            ? `Home Airport Parking (${parkingDays}d)`
+            : 'Home Airport Rideshare / Transit',
       amountUsd: homeAccessUsd,
       pointsEarned: homeAccessPoints,
-      surpassMultiplierLabel: useSurpassCard ? '3x' : undefined,
+      surpassMultiplierLabel: useSurpassCard && homeAccessUsd > 0 ? '3x' : undefined,
+      note: homeAccessMode === 'dropoff' ? 'Drop-Off ($0)' : undefined,
     },
   ];
 
@@ -577,7 +667,15 @@ function calculateFlightGroundAndAccess(params: {
   let destPoints = 0;
   let cardSpendUsd = homeAccessUsd;
 
-  if (destGroundMode === 'rideshare') {
+  if (destGroundMode === 'family_pickup') {
+    lines.push({
+      key: 'dest_family_pickup',
+      label: 'Destination Transport (Family Pickup / Borrow Car)',
+      amountUsd: 0,
+      pointsEarned: 0,
+      note: 'Included ($0)',
+    });
+  } else if (destGroundMode === 'rideshare') {
     destGroundUsd = clampNonNegative(destRideshareTotal);
     destPoints = useSurpassCard
       ? Math.round(destGroundUsd * AMEX_SURPASS_2026.multipliers.otherEligible)
@@ -946,11 +1044,17 @@ function buildFlyBudgetColumn(
 
   const ground = calculateFlightGroundAndAccess({
     nights,
-    homeAccessMode: flyBudget.homeAccessMode,
+    homeAccessMode: resolveEffectiveHomeAccessMode(
+      trip.airportParkingMode,
+      flyBudget.homeAccessMode,
+    ),
     airportParkingDays: flyBudget.airportParkingDays,
     airportDailyParkingRate: flyBudget.airportDailyParkingRate,
     homeAirportRideshareRT: flyBudget.homeAirportRideshareRT,
-    destGroundMode: flyBudget.destGroundMode,
+    destGroundMode: resolveEffectiveDestGroundMode(
+      trip.destinationTransport,
+      flyBudget.destGroundMode,
+    ),
     destRideshareTotal: flyBudget.destRideshareTotal,
     dailyRentalRate: flyBudget.dailyRentalRate,
     useNationalExecutive: flyBudget.useNationalExecutive && hasSurpassCard,
@@ -1134,11 +1238,17 @@ function buildFlyStandardColumn(
 
   const ground = calculateFlightGroundAndAccess({
     nights,
-    homeAccessMode: flyStandard.homeAccessMode,
+    homeAccessMode: resolveEffectiveHomeAccessMode(
+      trip.airportParkingMode,
+      flyStandard.homeAccessMode,
+    ),
     airportParkingDays: flyStandard.airportParkingDays,
     airportDailyParkingRate: flyStandard.airportDailyParkingRate,
     homeAirportRideshareRT: flyStandard.homeAirportRideshareRT,
-    destGroundMode: flyStandard.destGroundMode,
+    destGroundMode: resolveEffectiveDestGroundMode(
+      trip.destinationTransport,
+      flyStandard.destGroundMode,
+    ),
     destRideshareTotal: flyStandard.destRideshareTotal,
     dailyRentalRate: flyStandard.dailyRentalRate,
     useNationalExecutive: flyStandard.useNationalExecutive && hasSurpassCard,
@@ -1310,7 +1420,9 @@ export function calculateTierAndMilestoneProgress(
 ): TierAndMilestoneSummary {
   const { trip, ytd, hilton, wallet } = state;
   const hasSurpassCard = hilton.hasSurpassCard && wallet.amexHiltonSurpass;
-  const nightsAdded = Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const isFamilyStay = trip.lodgingMode === 'family';
+  const nightsAdded = isFamilyStay ? 0 : Math.max(1, Math.round(clampNonNegative(trip.nights)));
+  const staysAdded = isFamilyStay ? 0 : 1;
 
   const ytdSpendYear =
     typeof ytd.ytdSpendYear === 'number' && Number.isFinite(ytd.ytdSpendYear)
@@ -1332,7 +1444,7 @@ export function calculateTierAndMilestoneProgress(
   const afterNights = beforeNights + nightsAdded;
 
   const beforeStays = hiltonCalendarYearReset ? 0 : recordedYtdStays;
-  const afterStays = beforeStays + 1;
+  const afterStays = beforeStays + staysAdded;
 
   const beforeEligibleSpend = hiltonCalendarYearReset ? 0 : recordedYtdEligibleSpend;
   const afterEligibleSpend = beforeEligibleSpend + hotel.activeStay.eligibleBaseSpendUsd;

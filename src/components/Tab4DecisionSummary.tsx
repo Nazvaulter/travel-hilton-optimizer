@@ -6,6 +6,7 @@ import type {
   HotelsApiResponse,
   OptimizerResults,
   OptimizerState,
+  TabId,
   TravelModeId,
 } from '../types/optimizer';
 import {
@@ -19,6 +20,7 @@ import {
 import { matchHiltonProperty } from '../utils/hiltonPropertyMatcher';
 import { buildAnalyticalTakeaways } from '../utils/summaryTakeaways';
 import { buildTimeTradeoffRow, findLowestNetColumn } from '../utils/timeContext';
+import { StepNavFooter } from './StepNavFooter';
 
 interface Tab4DecisionSummaryProps {
   state: OptimizerState;
@@ -27,6 +29,7 @@ interface Tab4DecisionSummaryProps {
   hotelsData: HotelsApiResponse | null;
   onChooseMode: (mode: TravelModeId) => void;
   onImportJson: (jsonText: string) => { ok: boolean; message: string };
+  onGoToTab: (tab: TabId) => void;
 }
 
 function downloadBlob(filename: string, content: string, mimeType: string) {
@@ -48,6 +51,7 @@ export function Tab4DecisionSummary({
   hotelsData,
   onChooseMode,
   onImportJson,
+  onGoToTab,
 }: Tab4DecisionSummaryProps) {
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [showMathDrawer, setShowMathDrawer] = useState(false);
@@ -81,9 +85,11 @@ export function Tab4DecisionSummary({
 
   const originDisplay = formatPlaceDisplay(state.trip.origin) || 'Origin';
   const destinationDisplay = formatPlaceDisplay(state.trip.destination) || 'Destination';
+  const isFamilyStay = state.trip.lodgingMode === 'family';
   const propertyDisplay = state.hilton.selectedPropertyName || hotel.brand.name;
   const takeaways = buildAnalyticalTakeaways(state, results);
   const nonHiltonWarning = (() => {
+    if (isFamilyStay) return null;
     const rawName = state.hilton.selectedPropertyName?.trim();
     if (!rawName || state.hilton.selectedPropertySource === 'tier_preset') return null;
     const check = matchHiltonProperty({ name: rawName });
@@ -107,10 +113,10 @@ export function Tab4DecisionSummary({
 
   const gasSourceShort =
     state.assumptions.gasPriceSource === 'eia_live'
-      ? state.assumptions.gasPriceProvenanceLabel || 'LIVE · EIA WEEKLY'
+      ? state.assumptions.gasPriceProvenanceLabel || 'Live weekly gas avg'
       : state.assumptions.gasPriceSource === 'manual'
-        ? 'MANUAL OVERRIDE'
-        : 'REGIONAL BASELINE';
+        ? 'Custom gas price'
+        : 'Est. gas price';
 
   const flightsSourceShort =
     flightsData?.status === 'ok'
@@ -170,8 +176,10 @@ export function Tab4DecisionSummary({
             {state.trip.travelers}{' '}
             {state.trip.travelers === 1 ? 'adult traveler' : 'adult travelers'} ·{' '}
             {state.trip.nights} {state.trip.nights === 1 ? 'night' : 'nights'} ·{' '}
-            {state.trip.roundTripMiles.toLocaleString()} mi RT · {propertyDisplay} (
-            {state.hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'})
+            {state.trip.roundTripMiles.toLocaleString()} mi RT ·{' '}
+            {isFamilyStay
+              ? 'Staying with Family ($0 lodging)'
+              : `${propertyDisplay} (${state.hilton.bookingMode === 'points' ? 'Points Stay' : 'Cash Stay'})`}
             {chosenMode ? ` · Selected: ${results.columns[chosenMode].label}` : ''}
           </p>
         </div>
@@ -271,20 +279,22 @@ export function Tab4DecisionSummary({
           <li>
             <strong>Total Trip Cost (Drive vs. Fly — RT):</strong> {takeaways.totalTripCostText}
           </li>
-          <li>
-            <strong>Hotel Verdict (Cash vs. Points):</strong>{' '}
-            <span
-              id="summary-points-verdict-badge"
-              className={`verdict-badge verdict-badge--compact verdict-badge--${hotel.pointsVerdict}`}
-            >
-              {hotel.pointsVerdictLabel}
-            </span>{' '}
-            at <strong>{propertyDisplay}</strong>. {hotel.pointsVerdictReason}
-            {hotel.breakEvenPointsTotal > 0
-              ? ` Cash wins unless points are ≤ ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
-              : ''}
-            {hotel.showFifthNightNudge ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}` : ''}
-          </li>
+          {!isFamilyStay ? (
+            <li id="summary-hotel-verdict-item">
+              <strong>Hotel Verdict (Cash vs. Points):</strong>{' '}
+              <span
+                id="summary-points-verdict-badge"
+                className={`verdict-badge verdict-badge--compact verdict-badge--${hotel.pointsVerdict}`}
+              >
+                {hotel.pointsVerdictLabel}
+              </span>{' '}
+              at <strong>{propertyDisplay}</strong>. {hotel.pointsVerdictReason}
+              {hotel.breakEvenPointsTotal > 0
+                ? ` Cash wins unless points are ≤ ${hotel.breakEvenPointsTotal.toLocaleString('en-US')} total (~${hotel.breakEvenPointsPerNight.toLocaleString('en-US')}/night).`
+                : ''}
+              {hotel.showFifthNightNudge ? ` ${HILTON_POINTS_PERK_COPY.summaryFourNightTip}` : ''}
+            </li>
+          ) : null}
           <li>
             <strong>Time Tradeoff (Is Flying Worth It?):</strong>{' '}
             <span id="summary-time-tradeoff-main">{takeaways.timeTradeoffMainLine}</span>
@@ -330,24 +340,26 @@ export function Tab4DecisionSummary({
                   </p>
                 </div>
 
-                <div className="math-drawer-block">
-                  <span className="math-drawer-label">Hilton Loyalty Stack &amp; Point Yield</span>
-                  <p className="math-drawer-text">
-                    {hotel.brand.name}:{' '}
-                    <strong>{hotel.brand.basePointsPerDollar}x base</strong> +{' '}
-                    <strong>{hotel.multipliers.eliteBonusPerDollar}x</strong>{' '}
-                    {hotel.effectiveTier.shortName} bonus (pre-tax eligible stay) +{' '}
-                    <strong>{hotel.multipliers.surpassPerDollar}x</strong> Surpass direct (total
-                    hotel card charge) ={' '}
-                    <strong>{hotel.multipliers.totalPerDollar}x cash stack</strong>. Redemption
-                    yield: <strong>{formatCpp(hotel.headlineCppUsd)}</strong> headline CPP /{' '}
-                    <strong>{formatCpp(hotel.trueNetCppUsd)}</strong> true net CPP (after
-                    forgone cash-stay points and credits).
-                    {hotel.resortFeeSavingsOnPointsUsd > 0
-                      ? ` Points stay waives ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in resort fees.`
-                      : ''}
-                  </p>
-                </div>
+                {!isFamilyStay ? (
+                  <div className="math-drawer-block">
+                    <span className="math-drawer-label">Hilton Loyalty Stack &amp; Point Yield</span>
+                    <p className="math-drawer-text">
+                      {hotel.brand.name}:{' '}
+                      <strong>{hotel.brand.basePointsPerDollar}x base</strong> +{' '}
+                      <strong>{hotel.multipliers.eliteBonusPerDollar}x</strong>{' '}
+                      {hotel.effectiveTier.shortName} bonus (pre-tax eligible stay) +{' '}
+                      <strong>{hotel.multipliers.surpassPerDollar}x</strong> Surpass direct (total
+                      hotel card charge) ={' '}
+                      <strong>{hotel.multipliers.totalPerDollar}x cash stack</strong>. Redemption
+                      yield: <strong>{formatCpp(hotel.headlineCppUsd)}</strong> headline CPP /{' '}
+                      <strong>{formatCpp(hotel.trueNetCppUsd)}</strong> true net CPP (after
+                      forgone cash-stay points and credits).
+                      {hotel.resortFeeSavingsOnPointsUsd > 0
+                        ? ` Points stay waives ${formatUsd(hotel.resortFeeSavingsOnPointsUsd)} in resort fees.`
+                        : ''}
+                    </p>
+                  </div>
+                ) : null}
 
                 <div className="math-drawer-block">
                   <span className="math-drawer-label">
@@ -516,7 +528,7 @@ export function Tab4DecisionSummary({
                 </td>
               </tr>
               <tr>
-                <td>Hotel Gross Cash</td>
+                <td>{isFamilyStay ? 'Lodging (Staying with Family)' : 'Hotel Gross Cash'}</td>
                 <td className="num">{formatUsd(driveCol.hotelGrossCashUsd, 2)}</td>
                 <td className="num">{formatUsd(budgetCol.hotelGrossCashUsd, 2)}</td>
                 <td className="num">{formatUsd(standardCol.hotelGrossCashUsd, 2)}</td>
@@ -535,22 +547,24 @@ export function Tab4DecisionSummary({
                     : formatUsd(standardCol.grossCashOutOfPocketUsd, 2)}
                 </td>
               </tr>
-              <tr>
-                <td>Surpass &amp; F&amp;B Credits Applied</td>
-                <td className="num text-savings">
-                  -{formatUsd(driveCol.surpassCreditAppliedUsd + driveCol.fnbCashOffsetAppliedUsd, 2)}
-                </td>
-                <td className="num text-savings">
-                  {budgetCol.noMatchingFlightsLabel
-                    ? '—'
-                    : `-${formatUsd(budgetCol.surpassCreditAppliedUsd + budgetCol.fnbCashOffsetAppliedUsd, 2)}`}
-                </td>
-                <td className="num text-savings">
-                  {standardCol.noMatchingFlightsLabel
-                    ? '—'
-                    : `-${formatUsd(standardCol.surpassCreditAppliedUsd + standardCol.fnbCashOffsetAppliedUsd, 2)}`}
-                </td>
-              </tr>
+              {!isFamilyStay ? (
+                <tr>
+                  <td>Surpass &amp; F&amp;B Credits Applied</td>
+                  <td className="num text-savings">
+                    -{formatUsd(driveCol.surpassCreditAppliedUsd + driveCol.fnbCashOffsetAppliedUsd, 2)}
+                  </td>
+                  <td className="num text-savings">
+                    {budgetCol.noMatchingFlightsLabel
+                      ? '—'
+                      : `-${formatUsd(budgetCol.surpassCreditAppliedUsd + budgetCol.fnbCashOffsetAppliedUsd, 2)}`}
+                  </td>
+                  <td className="num text-savings">
+                    {standardCol.noMatchingFlightsLabel
+                      ? '—'
+                      : `-${formatUsd(standardCol.surpassCreditAppliedUsd + standardCol.fnbCashOffsetAppliedUsd, 2)}`}
+                  </td>
+                </tr>
+              ) : null}
               <tr className="subtotal-row">
                 <td>Post-Credit Cash Out-of-Pocket</td>
                 <td className="num">{formatUsd(driveCol.postCreditCashOutOfPocketUsd, 2)}</td>
@@ -625,47 +639,49 @@ export function Tab4DecisionSummary({
                     : `${formatHours(standardCol.totalTravelHours)} RT door-to-door`}
                 </td>
               </tr>
-              <tr>
-                <td>{tiersAndMilestones.tripCheckoutYear} Hilton Status After Trip</td>
-                <td className="num" colSpan={3}>
-                  <div>
-                    <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
-                    {highestTierCheck?.surpassBadge ? (
-                      <>
-                        {' '}
-                        <span className="tier-status-badge">{highestTierCheck.surpassBadge}</span>
-                      </>
-                    ) : null}{' '}
-                    <span className="field-hint">
-                      (Stay activity: {tiersAndMilestones.afterNights} nights,{' '}
-                      {tiersAndMilestones.afterStays}{' '}
-                      {tiersAndMilestones.afterStays === 1 ? 'stay' : 'stays'},{' '}
-                      {formatUsd(tiersAndMilestones.afterEligibleSpend)} Hilton eligible spend)
-                    </span>
-                  </div>
-                  {tiersAndMilestones.hiltonCalendarYearReset ||
-                  tiersAndMilestones.surpassCalendarYearReset ? (
-                    <div className="field-hint" style={{ marginTop: '0.25rem' }}>
-                      {tiersAndMilestones.hiltonCalendarYearReset
-                        ? `${tiersAndMilestones.tripCheckoutYear} trip reset: Hilton nights, stays, and Hilton eligible spend start from 0 on Jan 1, ${tiersAndMilestones.tripCheckoutYear} (0 rollover nights from ${tiersAndMilestones.ytdSpendYear}).`
-                        : ''}
-                      {tiersAndMilestones.surpassCalendarYearReset
-                        ? ` Amex Surpass card spend also resets to $0 on Jan 1, ${tiersAndMilestones.tripDepartureYear}.`
-                        : ''}
+              {!isFamilyStay ? (
+                <tr>
+                  <td>{tiersAndMilestones.tripCheckoutYear} Hilton Status After Trip</td>
+                  <td className="num" colSpan={3}>
+                    <div>
+                      <strong>{tiersAndMilestones.highestEarnedTierAfter.name}</strong>
+                      {highestTierCheck?.surpassBadge ? (
+                        <>
+                          {' '}
+                          <span className="tier-status-badge">{highestTierCheck.surpassBadge}</span>
+                        </>
+                      ) : null}{' '}
+                      <span className="field-hint">
+                        (Stay activity: {tiersAndMilestones.afterNights} nights,{' '}
+                        {tiersAndMilestones.afterStays}{' '}
+                        {tiersAndMilestones.afterStays === 1 ? 'stay' : 'stays'},{' '}
+                        {formatUsd(tiersAndMilestones.afterEligibleSpend)} Hilton eligible spend)
+                      </span>
                     </div>
-                  ) : null}
-                </td>
-              </tr>
+                    {tiersAndMilestones.hiltonCalendarYearReset ||
+                    tiersAndMilestones.surpassCalendarYearReset ? (
+                      <div className="field-hint" style={{ marginTop: '0.25rem' }}>
+                        {tiersAndMilestones.hiltonCalendarYearReset
+                          ? `${tiersAndMilestones.tripCheckoutYear} trip reset: Hilton nights, stays, and Hilton eligible spend start from 0 on Jan 1, ${tiersAndMilestones.tripCheckoutYear} (0 rollover nights from ${tiersAndMilestones.ytdSpendYear}).`
+                          : ''}
+                        {tiersAndMilestones.surpassCalendarYearReset
+                          ? ` Amex Surpass card spend also resets to $0 on Jan 1, ${tiersAndMilestones.tripDepartureYear}.`
+                          : ''}
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              ) : null}
               <tr>
                 <td>Active Data Sources</td>
                 <td className="num">
                   {driveCol.fareProvenanceLabel} · {gasSourceShort}
                 </td>
                 <td className="num">
-                  {flightsSourceShort} · {hotelSourceShort}
+                  {isFamilyStay ? flightsSourceShort : `${flightsSourceShort} · ${hotelSourceShort}`}
                 </td>
                 <td className="num">
-                  {flightsSourceShort} · {hotelSourceShort}
+                  {isFamilyStay ? flightsSourceShort : `${flightsSourceShort} · ${hotelSourceShort}`}
                 </td>
               </tr>
               <tr className="no-print">
@@ -689,6 +705,12 @@ export function Tab4DecisionSummary({
           </table>
         </div>
       </section>
+
+      <StepNavFooter
+        currentTab="summary"
+        lodgingMode={state.trip.lodgingMode}
+        onGoToTab={onGoToTab}
+      />
     </div>
   );
 }
